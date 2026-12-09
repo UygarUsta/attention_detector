@@ -1,0 +1,757 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Qwen3.5 Attention-Guided CenterNet</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #121826;
+      --panel-2: #182032;
+      --border: #253048;
+      --text: #e6ecf8;
+      --muted: #8ea0bf;
+      --accent: #4f8cff;
+      --accent-hover: #6aa0ff;
+      --good: #22c55e;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 22px;
+      border-bottom: 1px solid var(--border);
+      background: #0e1420;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    header h1 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .tag {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #1c2942;
+      color: #8cb8ff;
+      border: 1px solid #2b426b;
+      font-weight: 500;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 330px 1fr;
+      gap: 18px;
+      padding: 18px 22px;
+      max-width: 1720px;
+      margin: 0 auto;
+    }
+    @media (max-width: 1020px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 6px;
+      font-weight: 500;
+    }
+    select, input[type="text"] {
+      width: 100%;
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+      font-size: 13px;
+      outline: none;
+    }
+    select:focus, input[type="text"]:focus {
+      border-color: var(--accent);
+    }
+    .dropzone {
+      border: 2px dashed #314161;
+      border-radius: 10px;
+      padding: 16px;
+      text-align: center;
+      cursor: pointer;
+      background: #0f1522;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--accent);
+      background: #141d30;
+    }
+    .dropzone img {
+      max-width: 100%;
+      max-height: 170px;
+      border-radius: 6px;
+      display: block;
+      margin: 0 auto 8px auto;
+    }
+    .dropzone p {
+      margin: 4px 0;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .chip {
+      font-size: 11.5px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: #bfd0ee;
+      cursor: pointer;
+    }
+    .chip:hover {
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .slider-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .slider-row span.val {
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      margin-bottom: 10px;
+    }
+    .btn {
+      width: 100%;
+      padding: 11px 14px;
+      border: none;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      font-size: 14px;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .btn:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .pill {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 13px;
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .pill strong {
+      color: var(--text);
+      font-size: 13.5px;
+      font-variant-numeric: tabular-nums;
+    }
+    .pill.good strong { color: var(--good); }
+    .pill.bad strong { color: var(--bad); }
+    .panels {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    @media (max-width: 1320px) {
+      .panels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 760px) {
+      .panels { grid-template-columns: 1fr; }
+    }
+    .vis-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .vis-header {
+      padding: 10px 13px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: #141c2c;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .vis-header select {
+      width: auto;
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+    .canvas-wrap {
+      position: relative;
+      background: #080b12;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 280px;
+      padding: 8px;
+    }
+    canvas {
+      max-width: 100%;
+      max-height: 460px;
+      border-radius: 6px;
+      display: block;
+    }
+    .placeholder {
+      color: #556585;
+      font-size: 13px;
+      text-align: center;
+      padding: 40px 16px;
+    }
+    .det-table-wrap {
+      margin-top: 14px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
+    }
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      background: #141c2c;
+    }
+    tr.det-row { cursor: pointer; }
+    tr.det-row:hover { background: #1a253b; }
+    .error-box {
+      background: #2b141a;
+      border: 1px solid #6b2533;
+      color: #ffb4c0;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      display: none;
+    }
+    .small-note {
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>
+      Qwen3.5 Attention-Guided CenterNet
+      <span class="tag">Open-Vocab Multi-Object Grounding</span>
+    </h1>
+    <div id="modelStatus" class="small-note">Model yükleniyor...</div>
+  </header>
+
+  <div class="layout">
+    <!-- Left Sidebar -->
+    <div class="sidebar">
+      <div class="card">
+        <label for="ckptSelect">Checkpoint</label>
+        <select id="ckptSelect"></select>
+        <div id="ckptMeta" class="small-note" style="margin-top: 6px;"></div>
+      </div>
+
+      <div class="card">
+        <label>Görüntü Yükle (Tıkla, Sürükle veya Ctrl+V)</label>
+        <div id="dropzone" class="dropzone">
+          <img id="previewImg" style="display:none;" />
+          <p id="dropText">Görsel seçmek için tıkla, sürükle-bırak veya panodan yapıştır (Ctrl+V)</p>
+          <input id="fileInput" type="file" accept="image/*" style="display:none;" />
+        </div>
+      </div>
+
+      <div class="card">
+        <label for="queryInput">Sorgu (Query)</label>
+        <input id="queryInput" type="text" placeholder='örn. "white car", "helmet", "safety vest"' value="person" />
+        <div class="chips">
+          <span class="chip" data-q="person">person</span>
+          <span class="chip" data-q="car">car</span>
+          <span class="chip" data-q="white car">white car</span>
+          <span class="chip" data-q="helmet">helmet</span>
+          <span class="chip" data-q="safety vest">safety vest</span>
+          <span class="chip" data-q="license plate">license plate</span>
+          <span class="chip" data-q="beach ball">beach ball</span>
+        </div>
+
+        <div style="margin-top: 14px;">
+          <div class="slider-row"><span>Score Threshold (anlık)</span><span class="val" id="threshVal">0.25</span></div>
+          <input id="threshSlider" type="range" min="0.05" max="0.90" step="0.01" value="0.25" />
+
+          <div class="slider-row"><span>NMS IoU</span><span class="val" id="nmsVal">0.65</span></div>
+          <input id="nmsSlider" type="range" min="0.10" max="0.95" step="0.05" value="0.65" />
+
+          <div class="slider-row"><span>Heatmap Opaklık (anlık)</span><span class="val" id="alphaVal">0.55</span></div>
+          <input id="alphaSlider" type="range" min="0.10" max="0.95" step="0.05" value="0.55" />
+        </div>
+
+        <button id="runBtn" class="btn" disabled>Tahmin Çalıştır (Enter)</button>
+        <div id="errorBox" class="error-box" style="margin-top: 10px;"></div>
+      </div>
+    </div>
+
+    <!-- Main Output Area -->
+    <div>
+      <div class="status-bar">
+        <div class="pill" id="pillPresence">Presence Prob: <strong>—</strong></div>
+        <div class="pill" id="pillCount">Tespit: <strong>0</strong></div>
+        <div class="pill" id="pillHmMax">Max Heatmap: <strong>—</strong></div>
+        <div class="pill" id="pillLatency">Süre: <strong>—</strong></div>
+        <div class="pill" id="pillGrid">Izgara (Attn / HM): <strong>—</strong></div>
+      </div>
+
+      <div class="panels">
+        <!-- Panel 1: Bounding Boxes -->
+        <div class="vis-card">
+          <div class="vis-header">
+            <span>1. Bounding Box Tahminleri</span>
+            <span id="boxSummary" class="small-note"></span>
+          </div>
+          <div class="canvas-wrap">
+            <div class="placeholder" id="ph1">Görsel yükleyip sorgu çalıştırın</div>
+            <canvas id="canvasBoxes" style="display:none;"></canvas>
+          </div>
+        </div>
+
+        <!-- Panel 2: Qwen3.5 Attention Map -->
+        <div class="vis-card">
+          <div class="vis-header">
+            <span>2. Qwen3.5 Attention</span>
+            <select id="layerSelect" title="Qwen3.5 Full-Attention Katmanı">
+              <option value="mean">Tüm Katmanlar (Ort.)</option>
+            </select>
+          </div>
+          <div class="canvas-wrap">
+            <div class="placeholder" id="ph2">Qwen3.5 attention haritası burada görünecek</div>
+            <canvas id="canvasQwen" style="display:none;"></canvas>
+          </div>
+        </div>
+
+        <!-- Panel 3: CenterNet Heatmap -->
+        <div class="vis-card">
+          <div class="vis-header">
+            <span>3. CenterNet Heatmap</span>
+            <select id="hmViewSelect" title="Heatmap Görünümü">
+              <option value="center">Center Heatmap (0–1)</option>
+              <option value="prior">Learned Attn Prior</option>
+            </select>
+          </div>
+          <div class="canvas-wrap">
+            <div class="placeholder" id="ph3">CenterNet merkez ısı haritası burada görünecek</div>
+            <canvas id="canvasCenter" style="display:none;"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="card det-table-wrap">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 8px;">
+          <strong style="font-size:13px;">Tespit Listesi</strong>
+          <span class="small-note">Satırın üzerine gelerek ilgili kutuyu vurgulayabilirsin</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Skor</th>
+              <th>x1, y1, x2, y2 (px)</th>
+              <th>Genişlik × Yükseklik (px)</th>
+            </tr>
+          </thead>
+          <tbody id="detBody">
+            <tr><td colspan="4" class="small-note">Henüz sonuç yok.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      imageB64: null,
+      imageEl: null,
+      lastResult: null,
+      overlayImgs: {}, // key -> HTMLImageElement
+      highlightIdx: -1,
+    };
+
+    const ckptSelect = document.getElementById("ckptSelect");
+    const ckptMeta = document.getElementById("ckptMeta");
+    const modelStatus = document.getElementById("modelStatus");
+    const dropzone = document.getElementById("dropzone");
+    const fileInput = document.getElementById("fileInput");
+    const previewImg = document.getElementById("previewImg");
+    const dropText = document.getElementById("dropText");
+    const queryInput = document.getElementById("queryInput");
+    const runBtn = document.getElementById("runBtn");
+    const errorBox = document.getElementById("errorBox");
+
+    const threshSlider = document.getElementById("threshSlider");
+    const nmsSlider = document.getElementById("nmsSlider");
+    const alphaSlider = document.getElementById("alphaSlider");
+    const threshVal = document.getElementById("threshVal");
+    const nmsVal = document.getElementById("nmsVal");
+    const alphaVal = document.getElementById("alphaVal");
+    const layerSelect = document.getElementById("layerSelect");
+    const hmViewSelect = document.getElementById("hmViewSelect");
+
+    const canvasBoxes = document.getElementById("canvasBoxes");
+    const canvasQwen = document.getElementById("canvasQwen");
+    const canvasCenter = document.getElementById("canvasCenter");
+
+    function showError(msg) {
+      if (!msg) {
+        errorBox.style.display = "none";
+        return;
+      }
+      errorBox.textContent = msg;
+      errorBox.style.display = "block";
+    }
+
+    async function loadCheckpoints() {
+      try {
+        const res = await fetch("/api/checkpoints");
+        const data = await res.json();
+        ckptSelect.innerHTML = "";
+        for (const c of data.checkpoints) {
+          const opt = document.createElement("option");
+          opt.value = c;
+          opt.textContent = c.replace(/^runs\//, "");
+          if (c === data.active) opt.selected = true;
+          ckptSelect.appendChild(opt);
+        }
+        if (data.meta && data.meta.checkpoint) {
+          updateMeta(data.meta);
+        } else {
+          modelStatus.textContent = "Hazır (ilk sorguda yüklenecek)";
+        }
+      } catch (e) {
+        modelStatus.textContent = "Checkpoint listesi alınamadı";
+      }
+    }
+
+    function updateMeta(meta) {
+      if (!meta || !meta.checkpoint) return;
+      const ap50 = meta.val_metrics && meta.val_metrics.AP50 != null
+        ? `AP50=${meta.val_metrics.AP50.toFixed(3)}`
+        : "";
+      const loraStr = meta.use_lora ? `LoRA (${(meta.lora_layers || []).join(",")})` : "Donuk";
+      modelStatus.textContent = `Aktif: ${meta.checkpoint.replace(/^runs\//, "")} | ${loraStr}`;
+      ckptMeta.textContent = `${meta.model_id} · ${meta.feature_mode} · ${loraStr} ${ap50 ? "· " + ap50 : ""}`;
+    }
+
+    function loadImageFile(file) {
+      if (!file || !file.type.startsWith("image/")) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        state.imageB64 = reader.result;
+        const img = new Image();
+        img.onload = () => {
+          state.imageEl = img;
+          previewImg.src = state.imageB64;
+          previewImg.style.display = "block";
+          dropText.textContent = `${file.name || "pano-görseli"} (${img.naturalWidth} × ${img.naturalHeight})`;
+          runBtn.disabled = false;
+        };
+        img.src = state.imageB64;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    dropzone.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", (e) => loadImageFile(e.target.files[0]));
+    dropzone.addEventListener("dragover", (e) => { e.preventDefault(); dropzone.classList.add("dragover"); });
+    dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+    dropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("dragover");
+      if (e.dataTransfer.files.length) loadImageFile(e.dataTransfer.files[0]);
+    });
+    window.addEventListener("paste", (e) => {
+      for (const item of (e.clipboardData || {}).items || []) {
+        if (item.type.startsWith("image/")) {
+          loadImageFile(item.getAsFile());
+          break;
+        }
+      }
+    });
+
+    document.querySelectorAll(".chip").forEach((ch) => {
+      ch.addEventListener("click", () => {
+        queryInput.value = ch.dataset.q;
+        if (state.imageB64 && !runBtn.disabled) runInference();
+      });
+    });
+
+    threshSlider.addEventListener("input", () => {
+      threshVal.textContent = Number(threshSlider.value).toFixed(2);
+      renderAll();
+    });
+    nmsSlider.addEventListener("input", () => {
+      nmsVal.textContent = Number(nmsSlider.value).toFixed(2);
+    });
+    alphaSlider.addEventListener("input", () => {
+      alphaVal.textContent = Number(alphaSlider.value).toFixed(2);
+      renderOverlays();
+    });
+    layerSelect.addEventListener("change", () => renderOverlays());
+    hmViewSelect.addEventListener("change", () => renderOverlays());
+
+    queryInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !runBtn.disabled) runInference();
+    });
+    runBtn.addEventListener("click", runInference);
+
+    function preloadImg(src) {
+      return new Promise((resolve) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.src = src;
+      });
+    }
+
+    async function runInference() {
+      if (!state.imageB64) return;
+      const query = queryInput.value.trim();
+      if (!query) { showError("Lütfen bir sorgu yazın."); return; }
+
+      showError("");
+      runBtn.disabled = true;
+      runBtn.textContent = "Çalıştırılıyor...";
+
+      try {
+        const res = await fetch("/api/predict", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            image_b64: state.imageB64,
+            query,
+            checkpoint: ckptSelect.value || null,
+            nms_iou: Number(nmsSlider.value),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Sunucu hatası");
+
+        state.lastResult = data;
+        state.highlightIdx = -1;
+        updateMeta(data.model_meta);
+
+        // Populate layer dropdown preserving current choice if available
+        const prevLayer = layerSelect.value || "mean";
+        layerSelect.innerHTML = '<option value="mean">Tüm Katmanlar (Ort.)</option>';
+        for (const lidx of data.attn_layers || []) {
+          const opt = document.createElement("option");
+          opt.value = `L${lidx}`;
+          opt.textContent = `Layer ${lidx}`;
+          layerSelect.appendChild(opt);
+        }
+        if ([...layerSelect.options].some((o) => o.value === prevLayer)) {
+          layerSelect.value = prevLayer;
+        }
+
+        // Preload all overlay PNGs so layer/opacity switching is 0ms instant
+        const imgs = {};
+        const entries = [
+          ...Object.entries(data.qwen_attn_maps || {}).map(([k, v]) => [`qwen_${k}`, v]),
+          ["center", data.center_heatmap],
+          ["prior", data.attn_prior_map],
+        ];
+        await Promise.all(entries.map(async ([k, src]) => { imgs[k] = await preloadImg(src); }));
+        state.overlayImgs = imgs;
+
+        renderAll();
+      } catch (err) {
+        showError(err.message || String(err));
+      } finally {
+        runBtn.disabled = !state.imageB64;
+        runBtn.textContent = "Tahmin Çalıştır (Enter)";
+      }
+    }
+
+    function renderAll() {
+      const res = state.lastResult;
+      const img = state.imageEl;
+      if (!res || !img) return;
+
+      const thresh = Number(threshSlider.value);
+      const filtered = res.detections.filter((d) => d.score >= thresh);
+
+      // Update status pills
+      const pillPres = document.getElementById("pillPresence");
+      if (res.presence_prob != null) {
+        pillPres.innerHTML = `Presence Prob: <strong>${(res.presence_prob * 100).toFixed(1)}%</strong>`;
+        pillPres.className = "pill " + (res.presence_prob >= 0.5 ? "good" : "bad");
+      } else {
+        pillPres.innerHTML = `Presence Prob: <strong>N/A</strong>`;
+        pillPres.className = "pill";
+      }
+      document.getElementById("pillCount").innerHTML = `Tespit (≥${thresh.toFixed(2)}): <strong>${filtered.length}</strong>`;
+      document.getElementById("pillHmMax").innerHTML = `Max Heatmap: <strong>${res.hm_max.toFixed(3)}</strong>`;
+      document.getElementById("pillLatency").innerHTML = `Süre: <strong>${res.latency_ms} ms</strong>`;
+      document.getElementById("pillGrid").innerHTML =
+        `Izgara (Attn / HM): <strong>${res.attn_grid[0]}×${res.attn_grid[1]} / ${res.hm_grid[0]}×${res.hm_grid[1]}</strong>`;
+      document.getElementById("boxSummary").textContent = `"${res.query}" · ${filtered.length} kutu`;
+
+      // Show canvases
+      ["ph1", "ph2", "ph3"].forEach((id) => (document.getElementById(id).style.display = "none"));
+      [canvasBoxes, canvasQwen, canvasCenter].forEach((c) => (c.style.display = "block"));
+
+      renderBoxes(filtered);
+      renderOverlays();
+      renderTable(filtered);
+    }
+
+    function renderBoxes(dets) {
+      const img = state.imageEl;
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      canvasBoxes.width = w;
+      canvasBoxes.height = h;
+      const ctx = canvasBoxes.getContext("2d");
+      ctx.drawImage(img, 0, 0, w, h);
+
+      const lineW = Math.max(2, Math.round(Math.min(w, h) / 220));
+      const fontSize = Math.max(12, Math.round(Math.min(w, h) / 36));
+      ctx.font = `600 ${fontSize}px Inter, Segoe UI, sans-serif`;
+
+      dets.forEach((d, i) => {
+        const [x1, y1, x2, y2] = d.box_px;
+        const isHi = state.highlightIdx === i;
+        const color = isHi ? "#22c55e" : "#ff3b5c";
+        ctx.strokeStyle = color;
+        ctx.lineWidth = isHi ? lineW * 2 : lineW;
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+
+        const label = `#${i + 1} ${d.score.toFixed(2)}`;
+        const tw = ctx.measureText(label).width + 8;
+        const th = fontSize + 6;
+        const ty = Math.max(0, y1 - th);
+        ctx.fillStyle = color;
+        ctx.fillRect(x1, ty, tw, th);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(label, x1 + 4, ty + fontSize + 1);
+      });
+    }
+
+    function renderOverlays() {
+      const img = state.imageEl;
+      if (!img || !state.lastResult) return;
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      const alpha = Number(alphaSlider.value);
+
+      // Panel 2: Qwen3.5 Attention
+      const qKey = "qwen_" + (layerSelect.value || "mean");
+      const qOverlay = state.overlayImgs[qKey];
+      canvasQwen.width = w;
+      canvasQwen.height = h;
+      const ctxQ = canvasQwen.getContext("2d");
+      ctxQ.drawImage(img, 0, 0, w, h);
+      if (qOverlay) {
+        ctxQ.save();
+        ctxQ.globalAlpha = alpha;
+        ctxQ.imageSmoothingEnabled = true;
+        ctxQ.imageSmoothingQuality = "high";
+        ctxQ.drawImage(qOverlay, 0, 0, w, h);
+        ctxQ.restore();
+      }
+
+      // Panel 3: CenterNet Heatmap (or Learned Attention Prior)
+      const hmKey = hmViewSelect.value === "prior" ? "prior" : "center";
+      const cOverlay = state.overlayImgs[hmKey];
+      canvasCenter.width = w;
+      canvasCenter.height = h;
+      const ctxC = canvasCenter.getContext("2d");
+      ctxC.drawImage(img, 0, 0, w, h);
+      if (cOverlay) {
+        ctxC.save();
+        ctxC.globalAlpha = alpha;
+        ctxC.imageSmoothingEnabled = true;
+        ctxC.imageSmoothingQuality = "high";
+        ctxC.drawImage(cOverlay, 0, 0, w, h);
+        ctxC.restore();
+      }
+    }
+
+    function renderTable(dets) {
+      const tbody = document.getElementById("detBody");
+      if (!dets.length) {
+        tbody.innerHTML = '<tr><td colspan="4" class="small-note">Seçili eşik üzerinde tespit yok.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = "";
+      dets.forEach((d, i) => {
+        const [x1, y1, x2, y2] = d.box_px;
+        const tr = document.createElement("tr");
+        tr.className = "det-row";
+        tr.innerHTML = `
+          <td>#${i + 1}</td>
+          <td><strong>${d.score.toFixed(3)}</strong></td>
+          <td>[${x1}, ${y1}, ${x2}, ${y2}]</td>
+          <td>${(x2 - x1).toFixed(1)} × ${(y2 - y1).toFixed(1)}</td>
+        `;
+        tr.addEventListener("mouseenter", () => { state.highlightIdx = i; renderBoxes(dets); });
+        tr.addEventListener("mouseleave", () => { state.highlightIdx = -1; renderBoxes(dets); });
+        tbody.appendChild(tr);
+      });
+    }
+
+    loadCheckpoints();
+  </script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+runs/
+test_out.png
+pred_*.png
+.venv/
+venv/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
