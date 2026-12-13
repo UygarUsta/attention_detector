@@ -19,6 +19,7 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
    - Optional frozen pretrained **`timm` spatial backbone** (e.g. `convnext_tiny.dinov3_lvd1689m`, `118 MB` VRAM, `7.3 ms/img`) extracting pixel-aligned stride-4, stride-8, and stride-16 features fused into `P4` and `P3` via a zero-initialized residual `SpatialBackboneAdapter`.
    - Global **`PresenceGate`** (`attn_stats + pooled(P5) + query_emb`, trained with auxiliary BCE loss and applied via log-odds `logsigmoid`) to cleanly suppress false peaks on absent/negative queries.
    - Dense CenterNet outputs (`hm_logits`, normalized `wh`, sub-grid `off`) trained with **Penalty-Reduced Focal Loss + L1 + GIoU + Presence BCE Loss**.
+   - **`v5` Box Tightening & Referring Grounding:** Supports `3×3` multi-positive center-neighborhood box regression (`--box-radius 1`) paired with widened offsets (`--off-mode wide`, `(-1, 2)` range), `--prompt-diversity`, leak-free **COCO + RefCOCO/RefCOCO+/RefCOCOg** mixed training (`MixedGroundingDataset`), and atomic mid-epoch checkpointing (`--save-every`) with deterministic `--resume` + graceful `SIGTERM` pause.
    - Optional lightweight **LoRA** (`LoRALinear`, `r=16`, `alpha=32`, `0.72M` params) on `q_proj, k_proj, v_proj` of `L7, L11, L15, L19` so CenterNet + GIoU gradients directly sharpen prefill attention peaks while keeping Vision Encoder + `L0–L6` frozen.
    - Supports 3 ablation modes (`--feature-mode`): `full`, `attn_plus_vit`, `attn_only`.
 
@@ -32,10 +33,18 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
 | `v1 full` | `448px` | `2k × 5 ep` | Frozen | `0.0960` | `0.0115` | `0.0280` | `0.328` | `0.114` | `0.406` | `4.67 GB` |
 | `v2` (`+RGB +PresGate`) | `512–768px` | `2k × 5 ep` | Frozen | `0.0835` | `0.0112` | `0.0249` | `0.287` | `0.107` | **`0.062`** | `4.85 GB` |
 | `v3` (`+10k +LoRA`) | `512–768px` | `10k × 3 ep` | `L7/11/15/19` LoRA (`0.72M`) | `0.2953` | `0.0660` | `0.1125` | `0.470` | `0.361` | **`0.062`** | `6.43 GB` |
-| **`v4` (`+DINOv3 s4/8/16 +36k`)** | `512–768px` | `6k × 6 ep` *(36k fresh)* | `L7/11/15/19` LoRA + frozen DINOv3 | **`0.4270`** | **`0.1183`** | **`0.1755`** | **`0.507`** | **`0.489`** | `0.094` | `6.54 GB` |
+| `v4` (`+DINOv3 s4/8/16 +36k`) | `512–768px` | `6k × 6 ep` *(36k fresh)* | `L7/11/15/19` LoRA + frozen DINOv3 | `0.4270` | `0.1183` | `0.1755` | `0.507` | **`0.489`** | `0.094` | `6.54 GB` |
+| **`v5` (`+RefCOCO/+/g +3×3`, Ep 4/6)** | `512–768px` | `6k × 4 ep` *(55% COCO + 45% RefCOCO)* | `L7/11/15/19` LoRA + frozen DINOv3 | **`0.4317`** | **`0.1441`** | **`0.1884`** | **`0.528`** | `0.478` | `0.094` | `6.57 GB` |
 
-- **Zero-Shot Open-Vocabulary Generalization (`v3` & `v4`, trained only on COCO 80 classes):**
-  Cleanly localizes unseen categories and brand/OCR queries such as `"helmet"`, `"safety vest"`, `"license plate"`, `"petrol ofisi logo"`, `"renault logo"`, and `"pump nozzle"` while suppressing absent zero-shot queries (`"beach ball"` on construction scene → `presence_prob = 0.002`, `0` detections). Adding DINOv3 ConvNeXt-Tiny (`v4`) boosted `AP50` by **+44.6%** and `AP75` by **+79.2%** while visibly tightening zero-shot box boundaries.
+### Leak-Free RefCOCO / RefCOCO+ / RefCOCOg Val (300 Referring Expression Pairs)
+
+| Run | AP50 | AP75 | mAP50:95 | Prec@50 | Rec@50 | Neg-FP |
+|---|---:|---:|---:|---:|---:|---:|
+| `v4` *(zero-shot COCO only)* | `0.5062` | `0.2322` | `0.2578` | `0.546` | `0.492` | `0.065` |
+| **`v5` (Ep 4/6, `+RefCOCO +3×3`)** | **`0.8357`** | **`0.6653`** | **`0.5543`** | **`0.810`** | **`0.807`** | `0.167` |
+
+- **Zero-Shot Open-Vocabulary Generalization (`v3`–`v5`):**
+  Cleanly localizes unseen categories and brand/OCR queries such as `"helmet"`, `"safety vest"`, `"license plate"`, `"petrol ofisi logo"`, `"renault logo"`, `"pump nozzle"`, and `"cocomini text"` while suppressing absent zero-shot queries (`"beach ball"` on construction scene → `presence_prob = 0.002`, `0` detections). In `v5` (paused at Epoch 5/6 for continuation), `3×3` multi-positive regression + `GIoU 3.5` + RefCOCO/+/g mixing lifted COCO `AP75` by **+21.8%** (`0.1183 → 0.1441`) and RefCOCO `AP75` by **+186.5%** (`0.2322 → 0.6653`).
 
 ---
 
@@ -45,10 +54,10 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
 - `backbone.py` — `Qwen35BackboneExtractor` + `LoRALinear` + attention/ViT hooks
 - `head.py` — `AttentionCenterNetHead`, `RGBStride8Stem`, `PresenceGate`, `AttentionChannelSelector`
 - `losses.py` — Adaptive Gaussian heatmap targets, Focal + L1 + GIoU + Presence BCE loss, `decode_centernet`
-- `dataset.py` — Multi-object COCO grounding dataset with negative-query sampling & `--holdout-categories`
+- `dataset.py` — Multi-object COCO + leak-free RefCOCO/RefCOCO+/RefCOCOg (`MixedGroundingDataset`) with negative-query sampling & `--holdout-categories`
 - `metrics.py` — `AP50`, `AP75`, `mAP50:95`, `Prec@50 / Rec@50`, `neg_fp_rate`
-- `viz.py` — 3-panel prediction visualizations & 2×2 training curve dashboard
-- `train.py` — Training & evaluation loop (head-only or head + LoRA checkpoints)
+- `viz.py` — 3-panel prediction visualizations & 2×2 training curve dashboard (dual COCO + RefCOCO curves)
+- `train.py` — Training & evaluation loop with atomic mid-epoch checkpointing (`--save-every`), deterministic `--resume`, and graceful `SIGTERM` pause
 - `infer.py` — Single-image CLI inference
 - `app.py` & `ui.html` — Interactive local web UI (drag-drop / `Ctrl+V` upload, live score slider, per-layer Qwen3.5 attention explorer, CenterNet heatmap)
 - `test_components.py` — Component unit tests
@@ -98,6 +107,27 @@ python -u train.py \
   --max-train-samples 6000 --resample-each-epoch --max-val-samples 300 \
   --epochs 6 --grad-accum 4 --lr 2e-4 --lora-lr 5e-5 \
   --output-dir runs/qwen35_centernet_v4_dinov3_36k
+```
+
+Stage 4 (`v5`: COCO + RefCOCO/+/g mix + `3×3` multi-positive box regression + `--off-mode wide` + `--prompt-diversity` + mid-epoch `--save-every` / `--resume`):
+```bash
+python -u train.py \
+  --feature-mode full \
+  --spatial-backbone convnext_tiny.dinov3_lvd1689m \
+  --use-lora --lora-layers 7 11 15 19 --lora-rank 16 --lora-alpha 32 \
+  --init-head runs/qwen35_centernet_v4_dinov3_36k/best.pt --init-lora \
+  --off-mode wide --box-radius 1 --giou-weight 3.5 --prompt-diversity \
+  --min-pixels 262144 --max-pixels 589824 \
+  --neg-query-prob 0.25 --neg-loss-norm 4.0 \
+  --refcoco-train /path/to/refcoco_train.parquet /path/to/refcocoplus_train.parquet /path/to/refcocog_train.parquet \
+  --refcoco-val /path/to/refcoco_val.parquet /path/to/refcocoplus_val.parquet /path/to/refcocog_val.parquet \
+  --refcoco-mix-prob 0.45 --max-refcoco-val 300 \
+  --max-train-samples 6000 --resample-each-epoch --max-val-samples 300 \
+  --epochs 6 --grad-accum 4 --warmup-steps 100 \
+  --lr 1.5e-4 --lora-lr 4e-5 --save-every 1000 \
+  --output-dir runs/qwen35_centernet_v5_refcoco_3x3
+# Resume seamlessly after pause/stop by replacing --init-head --init-lora with:
+#   --resume runs/qwen35_centernet_v5_refcoco_3x3/last.pt
 ```
 
 ### 3. CLI Inference

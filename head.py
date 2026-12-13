@@ -227,16 +227,20 @@ class AttentionCenterNetHead(nn.Module):
         use_rgb_stem: bool = True,
         use_presence_gate: bool = True,
         spatial_channels: Optional[Tuple[int, int, int]] = None,
+        off_mode: str = "sigmoid",
     ) -> None:
         super().__init__()
         if feature_mode not in {"full", "attn_plus_vit", "attn_only"}:
             raise ValueError(f"Unknown feature_mode: {feature_mode}")
+        if off_mode not in {"sigmoid", "wide"}:
+            raise ValueError(f"Unknown off_mode: {off_mode}")
 
         self.feature_mode = feature_mode
         self.use_stride8 = use_stride8
         self.use_rgb_stem = bool(use_rgb_stem and use_stride8 and feature_mode != "attn_only")
         self.use_presence_gate = bool(use_presence_gate)
         self.spatial_channels = tuple(spatial_channels) if spatial_channels is not None else None
+        self.off_mode = off_mode
 
         # 1. Attention selector & spatial encoder (stride 32)
         self.attn_selector = AttentionChannelSelector(attn_channels, attn_proj_dim)
@@ -372,7 +376,12 @@ class AttentionCenterNetHead(nn.Module):
             hm_logits = hm_logits + F.logsigmoid(presence_logit)[:, :, None, None]
 
         wh = torch.sigmoid(self.wh_head(feat))
-        off = torch.sigmoid(self.off_head(feat))
+        off_raw = self.off_head(feat)
+        if self.off_mode == "wide":
+            # (-1, 2) range lets 3x3 neighbor cells point directly to the exact GT center
+            off = 3.0 * torch.sigmoid(off_raw) - 1.0
+        else:
+            off = torch.sigmoid(off_raw)
 
         out: Dict[str, torch.Tensor] = {
             "hm_logits": hm_logits,

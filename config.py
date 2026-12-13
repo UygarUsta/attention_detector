@@ -26,12 +26,18 @@ class ModelConfig:
     spatial_backbone: Optional[str] = None
     # Use global presence gate (query_emb + pre-zscore attn stats + pooled P5) to suppress empty queries
     use_presence_gate: bool = True
+    # Offset activation mode:
+    #   "sigmoid": (0, 1) classic single-cell center offset (v1-v4)
+    #   "wide":    (-1, 2) widened offset supporting 3x3 multi-positive box regression (v5)
+    off_mode: str = "sigmoid"
     # Head channel widths
     attn_proj_dim: int = 64
     fpn_dim: int = 256
     head_dim: int = 128
     # Prompt template used to query Qwen3.5 for multi-object grounding
     prompt_template: str = "Locate all {query} in the image."
+    # Randomly vary prompt phrasing during training to improve free-form query robustness
+    prompt_diversity: bool = False
     # Image pixel budget passed to Qwen3.5 processor (controls dynamic grid size & speed)
     min_pixels: int = 256 * 256
     max_pixels: int = 768 * 768
@@ -55,6 +61,10 @@ class DataConfig:
     max_val_samples: Optional[int] = 500
     # Draw a fresh slice from the full ~70k COCO pool each epoch when max_train_samples < total
     resample_each_epoch: bool = False
+    # Optional RefCOCO/RefCOCO+/RefCOCOg annotation parquet paths & mixing ratio
+    refcoco_train_files: List[str] = field(default_factory=list)
+    refcoco_val_files: List[str] = field(default_factory=list)
+    refcoco_mix_prob: float = 0.45
     # Probability of sampling a negative query (category absent from image -> empty GT heatmap)
     neg_query_prob: float = 0.25
     # Optional list of category names to hold out from training for zero-shot open-vocab testing
@@ -82,12 +92,15 @@ class TrainConfig:
     off_weight: float = 1.0
     giou_weight: float = 2.0
     neg_loss_norm: float = 4.0
+    # Center neighborhood radius for multi-positive box regression (0 = center cell only, 1 = 3x3)
+    box_radius: int = 0
     # Inference / eval thresholds
     score_thresh: float = 0.25
     nms_iou_thresh: float = 0.65
     top_k: int = 100
     # Logging & checkpointing
     log_every: int = 25
+    save_every: int = 1000
     vis_samples: int = 6
     seed: int = 42
     num_workers: int = 2

@@ -117,11 +117,14 @@ def save_training_curves(
     ax = axes[0, 1]
     if epoch_history:
         eps = [r["epoch"] for r in epoch_history]
-        ax.plot(eps, [r["val"]["AP50"] for r in epoch_history], "o-", label="AP50", linewidth=2)
-        ax.plot(eps, [r["val"]["AP75"] for r in epoch_history], "s-", label="AP75", linewidth=2)
-        ax.plot(eps, [r["val"]["mAP50_95"] for r in epoch_history], "^-", label="mAP50:95", linewidth=2)
+        ax.plot(eps, [r["val"]["AP50"] for r in epoch_history], "o-", label="COCO AP50", linewidth=2)
+        ax.plot(eps, [r["val"]["AP75"] for r in epoch_history], "s-", label="COCO AP75", linewidth=2)
+        ax.plot(eps, [r["val"]["mAP50_95"] for r in epoch_history], "^-", label="COCO mAP50:95", linewidth=2)
+        if "ref_val" in epoch_history[0]:
+            ax.plot(eps, [r["ref_val"]["AP50"] for r in epoch_history], "o--", label="RefCOCO AP50", linewidth=2)
+            ax.plot(eps, [r["ref_val"]["AP75"] for r in epoch_history], "s--", label="RefCOCO AP75", linewidth=2)
         ax.set_ylim(0.0, 1.0)
-        ax.legend(fontsize=9)
+        ax.legend(fontsize=8)
     ax.set_title("Validation Grounding AP")
     ax.set_xlabel("Epoch")
     ax.set_ylabel("AP")

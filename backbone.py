@@ -265,17 +265,19 @@ class Qwen35BackboneExtractor(nn.Module):
         input_ids: torch.Tensor,
         vis_end_pos: int,
         query: str,
+        prompt_template: Optional[str] = None,
     ) -> torch.Tensor:
         """Locate the token positions corresponding to `{query}` after the visual tokens."""
         seq_len = input_ids.shape[0]
         tok = self.processor.tokenizer
+        tmpl = prompt_template or self.prompt_template
 
-        if "{query}" in self.prompt_template:
-            prefix, _ = self.prompt_template.split("{query}", 1)
+        if "{query}" in tmpl:
+            prefix, _ = tmpl.split("{query}", 1)
         else:
             prefix = ""
 
-        full_prompt = self.prompt_template.format(query=query)
+        full_prompt = tmpl.format(query=query)
         full_ids = tok.encode(full_prompt, add_special_tokens=False)
         prefix_ids = tok.encode(prefix, add_special_tokens=False) if prefix else []
         prefix_query_ids = tok.encode(prefix + query, add_special_tokens=False)
@@ -309,7 +311,13 @@ class Qwen35BackboneExtractor(nn.Module):
         fallback_end = max(fallback_start + 1, seq_len - 1)
         return torch.arange(fallback_start, fallback_end, device=input_ids.device, dtype=torch.long)
 
-    def extract(self, image: Image.Image, query: str, enable_grad: bool = False) -> ExtractedFeatures:
+    def extract(
+        self,
+        image: Image.Image,
+        query: str,
+        enable_grad: bool = False,
+        prompt_template: Optional[str] = None,
+    ) -> ExtractedFeatures:
         """Run Qwen3.5 forward and return spatial attention maps, features, stats, and aligned RGB.
 
         When `enable_grad=True` (and `self.use_lora=True`), autograd is enabled from the first
@@ -319,7 +327,8 @@ class Qwen35BackboneExtractor(nn.Module):
         self._attn_cache.clear()
         self._vit_pre_cache = None
 
-        prompt_text = self.prompt_template.format(query=query)
+        tmpl = prompt_template or self.prompt_template
+        prompt_text = tmpl.format(query=query)
         messages = [
             {
                 "role": "user",
@@ -356,7 +365,7 @@ class Qwen35BackboneExtractor(nn.Module):
                     f"Expected {n_vis} visual tokens from grid_thw={grid_thw}, found {vis_indices.numel()}"
                 )
             vis_end_pos = int(vis_indices[-1].item()) + 1
-            phrase_indices = self._find_query_token_indices(input_ids, vis_end_pos, query)
+            phrase_indices = self._find_query_token_indices(input_ids, vis_end_pos, query, prompt_template=tmpl)
 
             # 1. Extract sink-resistant log-zscore attention maps + pre-zscore stats
             attn_chunks: List[torch.Tensor] = []

@@ -31,7 +31,7 @@ BASE_DIR = Path(__file__).resolve().parent
 RUNS_DIR = BASE_DIR / "runs"
 UI_HTML_PATH = BASE_DIR / "ui.html"
 
-DEFAULT_CHECKPOINT = "runs/qwen35_centernet_v4_dinov3_36k/best.pt"
+DEFAULT_CHECKPOINT = "runs/qwen35_centernet_v5_refcoco_3x3/best.pt"
 
 app = FastAPI(title="Qwen3.5 Attention-Guided CenterNet UI")
 
@@ -135,6 +135,7 @@ class ModelManager:
             use_rgb_stem=mcfg.get("use_rgb_stem", False),
             use_presence_gate=mcfg.get("use_presence_gate", False),
             spatial_channels=ckpt.get("spatial_channels", None),
+            off_mode=mcfg.get("off_mode", "sigmoid"),
         ).to("cuda").eval()
         hd.load_state_dict(ckpt["head_state_dict"])
 

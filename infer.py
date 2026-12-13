@@ -62,6 +62,7 @@ def main() -> None:
         use_rgb_stem=mcfg.get("use_rgb_stem", False),
         use_presence_gate=mcfg.get("use_presence_gate", False),
         spatial_channels=ckpt.get("spatial_channels", None),
+        off_mode=mcfg.get("off_mode", "sigmoid"),
     ).to("cuda").eval()
     head.load_state_dict(ckpt["head_state_dict"])
 

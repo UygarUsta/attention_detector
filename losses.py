@@ -62,19 +62,23 @@ def build_centernet_targets(
     grid_h: int,
     grid_w: int,
     device: torch.device,
+    box_radius: int = 0,
 ) -> Dict[str, torch.Tensor]:
     """Build CenterNet ground-truth targets for a single image on a (grid_h, grid_w) grid.
 
     Args:
         boxes_xyxy_norm: (N, 4) normalized [x1, y1, x2, y2] in [0, 1].
         grid_h, grid_w: output heatmap grid height and width.
+        box_radius: 0 -> supervise box regression only at exact center cell (cx_i, cy_i);
+                    1 -> also supervise 3x3 Gaussian-weighted neighborhood cells (closest-object assigned).
 
     Returns dict with:
         hm: (1, grid_h, grid_w) target heatmap in [0, 1]
-        gt_indices: (M, 2) integer (cy, cx) grid coords for positive objects
+        gt_indices: (M, 2) integer (cy, cx) grid coords for positive regression cells
         gt_wh: (M, 2) normalized (w, h) in (0, 1]
-        gt_off: (M, 2) sub-grid offsets (dx, dy) in [0, 1)
+        gt_off: (M, 2) offsets (dx, dy) from cell (cx, cy) to exact GT center (cx_f, cy_f)
         gt_boxes: (M, 4) normalized [x1, y1, x2, y2]
+        gt_weights: (M,) regression sample weights (1.0 at center, 0.5 at 4-neighbors, 0.25 at diagonals)
     """
     hm = torch.zeros((1, grid_h, grid_w), dtype=torch.float32, device=device)
 
@@ -85,6 +89,7 @@ def build_centernet_targets(
             "gt_wh": torch.zeros((0, 2), dtype=torch.float32, device=device),
             "gt_off": torch.zeros((0, 2), dtype=torch.float32, device=device),
             "gt_boxes": torch.zeros((0, 4), dtype=torch.float32, device=device),
+            "gt_weights": torch.zeros((0,), dtype=torch.float32, device=device),
         }
 
     boxes = boxes_xyxy_norm.to(device=device, dtype=torch.float32).clamp(0.0, 1.0)
@@ -99,24 +104,89 @@ def build_centernet_targets(
     cx_i = cx_f.long().clamp(0, grid_w - 1)
     cy_i = cy_f.long().clamp(0, grid_h - 1)
 
-    dx = cx_f - cx_i.float()
-    dy = cy_f - cy_i.float()
-
     for k in range(boxes.shape[0]):
         det_w = float(bw[k].item() * grid_w)
         det_h = float(bh[k].item() * grid_h)
         r = max(1, int(round(gaussian_radius(det_h, det_w, min_overlap=0.7))))
         draw_gaussian(hm[0], int(cx_i[k].item()), int(cy_i[k].item()), r)
 
-    gt_indices = torch.stack([cy_i, cx_i], dim=-1)
-    gt_wh = torch.stack([bw, bh], dim=-1)
-    gt_off = torch.stack([dx, dy], dim=-1)
+    if box_radius <= 0:
+        dx = cx_f - cx_i.float()
+        dy = cy_f - cy_i.float()
+        return {
+            "hm": hm,
+            "gt_indices": torch.stack([cy_i, cx_i], dim=-1),
+            "gt_wh": torch.stack([bw, bh], dim=-1),
+            "gt_off": torch.stack([dx, dy], dim=-1),
+            "gt_boxes": boxes,
+            "gt_weights": torch.ones((boxes.shape[0],), dtype=torch.float32, device=device),
+        }
+
+    # Multi-positive 3x3 (or (2r+1)x(2r+1)) center neighborhood supervision with closest-object assignment
+    cx_f_list = cx_f.tolist()
+    cy_f_list = cy_f.tolist()
+    cx_i_list = cx_i.tolist()
+    cy_i_list = cy_i.tolist()
+    bw_list = bw.tolist()
+    bh_list = bh.tolist()
+    n_obj = boxes.shape[0]
+
+    idx_list: List[List[int]] = []
+    wh_list: List[List[float]] = []
+    off_list: List[List[float]] = []
+    box_idx_list: List[int] = []
+    w_list: List[float] = []
+
+    for k in range(n_obj):
+        det_w = bw_list[k] * grid_w
+        det_h = bh_list[k] * grid_h
+        # Keep 1x1 supervision for tiny <2-cell objects so dense small targets never blur together
+        r_use = box_radius if min(det_w, det_h) >= 2.0 else 0
+        cxi, cyi = cx_i_list[k], cy_i_list[k]
+        cxf, cyf = cx_f_list[k], cy_f_list[k]
+
+        for oy in range(-r_use, r_use + 1):
+            ny = cyi + oy
+            if ny < 0 or ny >= grid_h:
+                continue
+            for ox in range(-r_use, r_use + 1):
+                nx = cxi + ox
+                if nx < 0 or nx >= grid_w:
+                    continue
+
+                if (ox != 0 or oy != 0) and n_obj > 1:
+                    # Skip neighbor cell if another object's center is strictly closer
+                    px, py = nx + 0.5, ny + 0.5
+                    d2_self = (px - cxf) ** 2 + (py - cyf) ** 2
+                    closer_other = False
+                    for j in range(n_obj):
+                        if j == k:
+                            continue
+                        d2_other = (px - cx_f_list[j]) ** 2 + (py - cy_f_list[j]) ** 2
+                        if d2_other < d2_self:
+                            closer_other = True
+                            break
+                    if closer_other:
+                        continue
+
+                dx_c = max(-0.99, min(1.99, cxf - float(nx)))
+                dy_c = max(-0.99, min(1.99, cyf - float(ny)))
+                manhattan = abs(ox) + abs(oy)
+                weight = 1.0 if manhattan == 0 else (0.5 if manhattan == 1 else 0.25)
+
+                idx_list.append([ny, nx])
+                wh_list.append([bw_list[k], bh_list[k]])
+                off_list.append([dx_c, dy_c])
+                box_idx_list.append(k)
+                w_list.append(weight)
+
     return {
         "hm": hm,
-        "gt_indices": gt_indices,
-        "gt_wh": gt_wh,
-        "gt_off": gt_off,
-        "gt_boxes": boxes,
+        "gt_indices": torch.tensor(idx_list, dtype=torch.long, device=device),
+        "gt_wh": torch.tensor(wh_list, dtype=torch.float32, device=device),
+        "gt_off": torch.tensor(off_list, dtype=torch.float32, device=device),
+        "gt_boxes": boxes[torch.tensor(box_idx_list, dtype=torch.long, device=device)],
+        "gt_weights": torch.tensor(w_list, dtype=torch.float32, device=device),
     }
 
 
@@ -161,6 +231,7 @@ class CenterNetGroundingLoss(nn.Module):
         giou_weight: float = 2.0,
         presence_weight: float = 0.5,
         neg_loss_norm: float = 4.0,
+        box_radius: int = 0,
     ) -> None:
         super().__init__()
         self.hm_weight = hm_weight
@@ -169,6 +240,7 @@ class CenterNetGroundingLoss(nn.Module):
         self.giou_weight = giou_weight
         self.presence_weight = presence_weight
         self.neg_loss_norm = neg_loss_norm
+        self.box_radius = int(box_radius)
 
     def forward(
         self,
@@ -178,10 +250,12 @@ class CenterNetGroundingLoss(nn.Module):
         """Compute loss for a single-image prediction dict (B=1)."""
         hm_logits = preds["hm_logits"].float()  # (1, 1, H, W)
         wh_pred = preds["wh"].float()           # (1, 2, H, W) normalized (w, h) in (0, 1)
-        off_pred = preds["off"].float()         # (1, 2, H, W) sub-grid (dx, dy) in [0, 1)
+        off_pred = preds["off"].float()         # (1, 2, H, W) offset (dx, dy)
 
         _, _, grid_h, grid_w = hm_logits.shape
-        targets = build_centernet_targets(boxes_xyxy_norm, grid_h, grid_w, hm_logits.device)
+        targets = build_centernet_targets(
+            boxes_xyxy_norm, grid_h, grid_w, hm_logits.device, box_radius=self.box_radius
+        )
 
         loss_hm = centernet_focal_loss(
             hm_logits,
@@ -193,14 +267,16 @@ class CenterNetGroundingLoss(nn.Module):
         if gt_idx.shape[0] > 0:
             cy = gt_idx[:, 0]
             cx = gt_idx[:, 1]
+            w = targets["gt_weights"]  # (M,)
+            w_sum = w.sum().clamp(min=1e-6)
 
             pred_wh_pos = wh_pred[0, :, cy, cx].transpose(0, 1)    # (M, 2)
             pred_off_pos = off_pred[0, :, cy, cx].transpose(0, 1)  # (M, 2)
 
-            loss_wh = F.l1_loss(pred_wh_pos, targets["gt_wh"], reduction="mean")
-            loss_off = F.l1_loss(pred_off_pos, targets["gt_off"], reduction="mean")
+            loss_wh = (F.l1_loss(pred_wh_pos, targets["gt_wh"], reduction="none").mean(dim=-1) * w).sum() / w_sum
+            loss_off = (F.l1_loss(pred_off_pos, targets["gt_off"], reduction="none").mean(dim=-1) * w).sum() / w_sum
 
-            # Reconstruct normalized predicted xyxy boxes at GT center cells for GIoU loss
+            # Reconstruct normalized predicted xyxy boxes at positive cells for GIoU loss
             pred_cx = (cx.float() + pred_off_pos[:, 0]) / float(grid_w)
             pred_cy = (cy.float() + pred_off_pos[:, 1]) / float(grid_h)
             pred_w = pred_wh_pos[:, 0].clamp(min=1e-4)
@@ -215,7 +291,6 @@ class CenterNetGroundingLoss(nn.Module):
                 ],
                 dim=-1,
             )
-            # Ensure x2 > x1 and y2 > y1 for GIoU stability
             pred_boxes_safe = torch.stack(
                 [
                     torch.minimum(pred_boxes[:, 0], pred_boxes[:, 2] - 1e-4),
@@ -225,7 +300,8 @@ class CenterNetGroundingLoss(nn.Module):
                 ],
                 dim=-1,
             )
-            loss_giou = generalized_box_iou_loss(pred_boxes_safe, targets["gt_boxes"], reduction="mean")
+            giou_per = generalized_box_iou_loss(pred_boxes_safe, targets["gt_boxes"], reduction="none")
+            loss_giou = (giou_per * w).sum() / w_sum
         else:
             zero = hm_logits.new_tensor(0.0)
             loss_wh = zero
