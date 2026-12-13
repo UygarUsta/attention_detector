@@ -31,10 +31,14 @@ class CocoGroundingDataset(Dataset):
         ignore_crowd: bool = True,
         min_box_area: float = 1e-4,
         seed: int = 42,
+        resample_each_epoch: bool = False,
     ) -> None:
         super().__init__()
         self.img_dir = img_dir
         self.neg_query_prob = float(neg_query_prob)
+        self.max_samples = max_samples
+        self.resample_each_epoch = bool(resample_each_epoch)
+        self._base_seed = int(seed)
 
         with open(ann_json, "r", encoding="utf-8") as f:
             coco = json.load(f)
@@ -109,11 +113,25 @@ class CocoGroundingDataset(Dataset):
 
         rng = random.Random(seed)
         rng.shuffle(samples)
+        self.all_samples = samples
         if max_samples is not None and max_samples < len(samples):
-            samples = samples[:max_samples]
-
-        self.samples = samples
+            self.samples = samples[:max_samples]
+        else:
+            self.samples = samples
         self._rng = random.Random(seed + 1337)
+
+    def set_epoch(self, epoch: int) -> None:
+        """Select a fresh non-overlapping slice from `all_samples` for this epoch."""
+        if not self.resample_each_epoch or self.max_samples is None or self.max_samples >= len(self.all_samples):
+            return
+        total = len(self.all_samples)
+        start = (epoch * self.max_samples) % total
+        end = start + self.max_samples
+        if end <= total:
+            self.samples = self.all_samples[start:end]
+        else:
+            self.samples = self.all_samples[start:] + self.all_samples[: end - total]
+        self._rng = random.Random(self._base_seed + 1337 + epoch * 997)
 
     def __len__(self) -> int:
         return len(self.samples)

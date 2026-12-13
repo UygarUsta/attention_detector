@@ -36,6 +36,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--attn-layers", type=int, nargs="+", default=None, help="Full-attention layer indices (default: all)")
     p.add_argument("--no-stride8", action="store_true", help="Predict at stride 16 instead of stride 8")
     p.add_argument("--no-rgb-stem", action="store_true", help="Disable lightweight RGB stride-8 stem")
+    p.add_argument("--spatial-backbone", type=str, default=None, help="Optional frozen timm spatial backbone (e.g. convnext_tiny.dinov3_lvd1689m)")
     p.add_argument("--no-presence-gate", action="store_true", help="Disable global presence gate")
     p.add_argument("--max-pixels", type=int, default=768 * 768)
     p.add_argument("--min-pixels", type=int, default=256 * 256)
@@ -53,8 +54,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--val-img-dir", type=str, default="/mnt/d/Datasets/coco_mini_train/val_images")
     p.add_argument("--max-train-samples", type=int, default=4000)
     p.add_argument("--max-val-samples", type=int, default=400)
+    p.add_argument("--resample-each-epoch", action="store_true", help="Draw a fresh slice from the full ~70k COCO pool each epoch")
     p.add_argument("--neg-query-prob", type=float, default=0.25)
     p.add_argument("--neg-loss-norm", type=float, default=4.0)
+    p.add_argument("--giou-weight", type=float, default=2.0)
     p.add_argument("--holdout-categories", type=str, nargs="*", default=[])
 
     p.add_argument("--output-dir", type=str, default="runs/qwen35_centernet_v1")
@@ -68,7 +71,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--log-every", type=int, default=25)
     p.add_argument("--vis-samples", type=int, default=6)
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--init-head", type=str, default=None, help="Initialize head weights from a checkpoint (.pt) with fresh optimizer")
+    p.add_argument("--init-head", type=str, default=None, help="Initialize head (+ optional LoRA) weights from a checkpoint (.pt) with fresh optimizer")
+    p.add_argument("--init-lora", action="store_true", help="When --init-head is set, also load lora_state_dict from that checkpoint")
     p.add_argument("--resume", type=str, default=None, help="Path to checkpoint (.pt) to resume training state")
     return p.parse_args()
 
@@ -102,6 +106,7 @@ def evaluate(
             query_emb=feats.query_emb,
             attn_stats=feats.attn_stats,
             rgb=feats.rgb,
+            spatial_feats=feats.spatial_feats,
         )
         pred_boxes, pred_scores = decode_centernet(
             preds["hm_logits"],
@@ -160,6 +165,7 @@ def main() -> None:
             feature_mode=args.feature_mode,
             use_stride8=not args.no_stride8,
             use_rgb_stem=not args.no_rgb_stem,
+            spatial_backbone=args.spatial_backbone,
             use_presence_gate=not args.no_presence_gate,
             min_pixels=args.min_pixels,
             max_pixels=args.max_pixels,
@@ -177,6 +183,7 @@ def main() -> None:
             val_img_dir=args.val_img_dir,
             max_train_samples=args.max_train_samples if args.max_train_samples > 0 else None,
             max_val_samples=args.max_val_samples if args.max_val_samples > 0 else None,
+            resample_each_epoch=args.resample_each_epoch,
             neg_query_prob=args.neg_query_prob,
             holdout_categories=list(args.holdout_categories),
         ),
@@ -189,6 +196,7 @@ def main() -> None:
             weight_decay=args.weight_decay,
             warmup_steps=args.warmup_steps,
             score_thresh=args.score_thresh,
+            giou_weight=args.giou_weight,
             neg_loss_norm=args.neg_loss_norm,
             log_every=args.log_every,
             vis_samples=args.vis_samples,
@@ -216,12 +224,14 @@ def main() -> None:
         lora_alpha=cfg.model.lora_alpha,
         lora_dropout=cfg.model.lora_dropout,
         lora_targets=cfg.model.lora_targets,
+        spatial_backbone=cfg.model.spatial_backbone,
     )
     lora_params = backbone.lora_parameters()
     n_lora = sum(p.numel() for p in lora_params)
     print(
         f"[Init] Backbone ready | full_attn_layers={backbone.attn_layers} "
         f"| attn_channels={backbone.attn_channels} | llm_dim={backbone.llm_dim} | vit_dim={backbone.vit_dim} "
+        f"| spatial_backbone={backbone.spatial_backbone_name} ({backbone.spatial_channels}) "
         f"| lora_layers={backbone.lora_layers} ({n_lora/1e6:.2f}M params) "
         f"| VRAM={torch.cuda.memory_allocated()/1e9:.2f} GB"
     )
@@ -237,13 +247,15 @@ def main() -> None:
         use_stride8=cfg.model.use_stride8,
         use_rgb_stem=cfg.model.use_rgb_stem,
         use_presence_gate=cfg.model.use_presence_gate,
+        spatial_channels=backbone.spatial_channels,
     ).to("cuda")
 
     head_params = [p for p in head.parameters() if p.requires_grad]
     n_params = sum(p.numel() for p in head_params)
     print(
         f"[Init] CenterNet Head ({cfg.model.feature_mode}, stride8={cfg.model.use_stride8}, "
-        f"rgb_stem={head.use_rgb_stem}, presence_gate={head.use_presence_gate}) "
+        f"rgb_stem={head.use_rgb_stem}, spatial_adapter={head.spatial_adapter is not None}, "
+        f"presence_gate={head.use_presence_gate}) "
         f"trainable params: {n_params/1e6:.2f}M (+ {n_lora/1e6:.2f}M LoRA = {(n_params+n_lora)/1e6:.2f}M total)"
     )
 
@@ -267,9 +279,13 @@ def main() -> None:
     if args.init_head:
         init_ckpt = torch.load(args.init_head, map_location="cuda")
         missing, unexpected = head.load_state_dict(init_ckpt["head_state_dict"], strict=False)
+        lora_loaded = False
+        if args.init_lora and cfg.model.use_lora and "lora_state_dict" in init_ckpt:
+            backbone.load_lora_state_dict(init_ckpt["lora_state_dict"])
+            lora_loaded = True
         print(
-            f"[Init] Initialized head weights from {args.init_head} "
-            f"(missing={len(missing)}, unexpected={len(unexpected)})"
+            f"[Init] Initialized weights from {args.init_head} "
+            f"(head missing={len(missing)}, unexpected={len(unexpected)}, lora_loaded={lora_loaded})"
         )
     if args.resume:
         ckpt = torch.load(args.resume, map_location="cuda")
@@ -291,6 +307,7 @@ def main() -> None:
         ignore_crowd=cfg.data.ignore_crowd,
         min_box_area=cfg.data.min_box_area,
         seed=cfg.train.seed,
+        resample_each_epoch=cfg.data.resample_each_epoch,
     )
     val_ds = CocoGroundingDataset(
         ann_json=cfg.data.val_json,
@@ -302,7 +319,10 @@ def main() -> None:
         min_box_area=cfg.data.min_box_area,
         seed=cfg.train.seed + 1,
     )
-    print(f"[Data] Train pairs: {len(train_ds)} | Val pairs: {len(val_ds)}")
+    print(
+        f"[Data] Train pairs/epoch: {len(train_ds)} (pool={len(train_ds.all_samples)}, "
+        f"resample={cfg.data.resample_each_epoch}) | Val pairs: {len(val_ds)}"
+    )
 
     train_loader = DataLoader(
         train_ds,
@@ -329,6 +349,7 @@ def main() -> None:
     step_log_path = out_dir / "train_steps.jsonl"
 
     for epoch in range(start_epoch, cfg.train.epochs):
+        train_ds.set_epoch(epoch)
         head.train()
         backbone.set_lora_train(True)
         optimizer.zero_grad(set_to_none=True)
@@ -347,6 +368,7 @@ def main() -> None:
                 query_emb=feats.query_emb,
                 attn_stats=feats.attn_stats,
                 rgb=feats.rgb,
+                spatial_feats=feats.spatial_feats,
             )
             losses = criterion(preds, sample["boxes"])
             scaled_loss = losses["loss"] / float(cfg.train.grad_accum_steps)
@@ -440,6 +462,7 @@ def main() -> None:
             "attn_channels": backbone.attn_channels,
             "llm_dim": backbone.llm_dim,
             "vit_dim": backbone.vit_dim,
+            "spatial_channels": backbone.spatial_channels,
             "val_metrics": val_metrics,
             "best_ap50": max(best_ap50, val_metrics["AP50"]),
         }

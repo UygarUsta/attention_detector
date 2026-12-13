@@ -2,10 +2,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import os
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+if "HF_HOME" not in os.environ and Path("/mnt/d/huggingface_cache/hub").exists():
+    os.environ["HF_HOME"] = "/mnt/d/huggingface_cache"
 
 import numpy as np
 from PIL import Image
+import timm
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -49,14 +55,15 @@ class LoRALinear(nn.Module):
 
 @dataclass
 class ExtractedFeatures:
-    attn_map: torch.Tensor        # (1, C_attn, H_p, W_p) float32 sink-resistant log-zscore attention
-    attn_stats: torch.Tensor      # (1, C_attn * 2) float32 pre-zscore [vis_mass, peak_contrast] per channel
-    llm_vis: torch.Tensor         # (1, D_llm, H_p, W_p) float32
-    vit_pre: torch.Tensor         # (1, D_vit, 2*H_p, 2*W_p) float32
-    rgb: torch.Tensor             # (1, 3, H_q, W_q) float32 ImageNet-normalized RGB aligned to Qwen grid
-    query_emb: torch.Tensor       # (1, D_llm) float32
-    grid_hw: Tuple[int, int]      # (H_p, W_p) at stride 32
-    raw_attn_mean: torch.Tensor   # (H_p, W_p) float32 average attention heatmap for visualization
+    attn_map: torch.Tensor                  # (1, C_attn, H_p, W_p) float32 sink-resistant log-zscore attention
+    attn_stats: torch.Tensor                # (1, C_attn * 2) float32 pre-zscore [vis_mass, peak_contrast] per channel
+    llm_vis: torch.Tensor                   # (1, D_llm, H_p, W_p) float32
+    vit_pre: torch.Tensor                   # (1, D_vit, 2*H_p, 2*W_p) float32
+    rgb: torch.Tensor                       # (1, 3, H_q, W_q) float32 ImageNet-normalized RGB aligned to Qwen grid
+    query_emb: torch.Tensor                 # (1, D_llm) float32
+    grid_hw: Tuple[int, int]                # (H_p, W_p) at stride 32
+    raw_attn_mean: torch.Tensor             # (H_p, W_p) float32 average attention heatmap for visualization
+    spatial_feats: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None  # (s4, s8, s16) from timm backbone
 
 
 class Qwen35BackboneExtractor(nn.Module):
@@ -82,6 +89,7 @@ class Qwen35BackboneExtractor(nn.Module):
         lora_alpha: float = 32.0,
         lora_dropout: float = 0.05,
         lora_targets: Sequence[str] = ("q_proj", "k_proj", "v_proj"),
+        spatial_backbone: Optional[str] = None,
     ) -> None:
         super().__init__()
         self.model_id = model_id
@@ -137,6 +145,25 @@ class Qwen35BackboneExtractor(nn.Module):
 
         # 2 views per (layer, head): query-phrase mean attention + assistant-trigger token attention
         self.attn_channels: int = len(self.attn_layers) * self.num_heads * 2
+
+        # Optional frozen pretrained timm spatial backbone (e.g. convnext_tiny.dinov3_lvd1689m)
+        # producing stride-4, stride-8, and stride-16 dense features aligned with `rgb`.
+        self.spatial_backbone_name: Optional[str] = spatial_backbone
+        self.spatial_channels: Optional[Tuple[int, int, int]] = None
+        if spatial_backbone:
+            sb = timm.create_model(
+                spatial_backbone,
+                pretrained=True,
+                features_only=True,
+                out_indices=(0, 1, 2),
+            ).to(device).eval()
+            for p in sb.parameters():
+                p.requires_grad_(False)
+            self.spatial_encoder: Optional[nn.Module] = sb
+            ch = sb.feature_info.channels()
+            self.spatial_channels = (int(ch[0]), int(ch[1]), int(ch[2]))
+        else:
+            self.spatial_encoder = None
 
         # Optionally inject lightweight LoRA into selected full_attention layers
         self.lora_modules: Dict[str, LoRALinear] = {}
@@ -381,6 +408,13 @@ class Qwen35BackboneExtractor(nn.Module):
         rgb = rgb_np.permute(2, 0, 1).unsqueeze(0).float().div_(255.0)
         rgb = (rgb - self._rgb_mean) / self._rgb_std
 
+        # 5. Optional frozen pretrained spatial backbone (stride 4, 8, 16)
+        spatial_feats: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None
+        if self.spatial_encoder is not None:
+            with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                s4, s8, s16 = self.spatial_encoder(rgb)
+            spatial_feats = (s4.float(), s8.float(), s16.float())
+
         self._attn_cache.clear()
         self._vit_pre_cache = None
 
@@ -393,6 +427,7 @@ class Qwen35BackboneExtractor(nn.Module):
             query_emb=query_emb,
             grid_hw=(hp, wp),
             raw_attn_mean=raw_attn_mean,
+            spatial_feats=spatial_feats,
         )
 
     def remove_hooks(self) -> None:

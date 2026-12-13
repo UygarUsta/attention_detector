@@ -45,6 +45,7 @@ def main() -> None:
         lora_alpha=mcfg.get("lora_alpha", 32.0),
         lora_dropout=0.0,
         lora_targets=mcfg.get("lora_targets", ["q_proj", "k_proj", "v_proj"]),
+        spatial_backbone=mcfg.get("spatial_backbone", None),
     )
     if use_lora and "lora_state_dict" in ckpt:
         backbone.load_lora_state_dict(ckpt["lora_state_dict"])
@@ -60,6 +61,7 @@ def main() -> None:
         use_stride8=mcfg["use_stride8"],
         use_rgb_stem=mcfg.get("use_rgb_stem", False),
         use_presence_gate=mcfg.get("use_presence_gate", False),
+        spatial_channels=ckpt.get("spatial_channels", None),
     ).to("cuda").eval()
     head.load_state_dict(ckpt["head_state_dict"])
 
@@ -74,6 +76,7 @@ def main() -> None:
             query_emb=feats.query_emb,
             attn_stats=feats.attn_stats,
             rgb=feats.rgb,
+            spatial_feats=feats.spatial_feats,
         )
         boxes, scores = decode_centernet(
             preds["hm_logits"],

@@ -18,6 +18,7 @@ def main() -> None:
             vit_dim=1024,
             feature_mode=mode,
             use_stride8=True,
+            spatial_channels=(96, 192, 384) if mode != "attn_only" else None,
         ).to(device)
         n_params = sum(p.numel() for p in head.parameters())
         attn = torch.randn(1, 96, 12, 16, device=device)
@@ -25,9 +26,14 @@ def main() -> None:
         llm = torch.randn(1, 2048, 12, 16, device=device)
         vit = torch.randn(1, 1024, 24, 32, device=device)
         rgb = torch.randn(1, 3, 384, 512, device=device)
+        spatial_feats = (
+            torch.randn(1, 96, 96, 128, device=device),
+            torch.randn(1, 192, 48, 64, device=device),
+            torch.randn(1, 384, 24, 32, device=device),
+        )
         q = torch.randn(1, 2048, device=device)
 
-        out = head(attn, llm, vit, q, attn_stats=attn_stats, rgb=rgb)
+        out = head(attn, llm, vit, q, attn_stats=attn_stats, rgb=rgb, spatial_feats=spatial_feats)
         assert out["hm_logits"].shape == (1, 1, 48, 64), out["hm_logits"].shape
         assert out["wh"].shape == (1, 2, 48, 64)
         assert out["off"].shape == (1, 2, 48, 64)

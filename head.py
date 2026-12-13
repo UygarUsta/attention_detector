@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -150,6 +150,57 @@ class PresenceGate(nn.Module):
         return self.mlp(x)  # (B, 1)
 
 
+class SpatialBackboneAdapter(nn.Module):
+    """Zero-initialized residual adapter fusing frozen pretrained spatial features
+    (stride-4, stride-8, stride-16 from e.g. DINOv3 ConvNeXt-Tiny) into P4 and P3.
+
+    Zero-initializing the final 1x1 projections lets v4 initialize cleanly from a v3
+    checkpoint without any Step-0 regression while immediately unlocking fine boundary cues.
+    """
+
+    def __init__(
+        self,
+        spatial_channels: Tuple[int, int, int],
+        fpn_dim: int = 256,
+        head_dim: int = 128,
+    ) -> None:
+        super().__init__()
+        c4, c8, c16 = spatial_channels
+
+        # Stride-16 -> P4 residual
+        self.s16_proj = ConvGNAct(c16, fpn_dim, kernel_size=1)
+        self.s16_out = nn.Conv2d(fpn_dim, fpn_dim, kernel_size=1)
+        nn.init.zeros_(self.s16_out.weight)
+        nn.init.zeros_(self.s16_out.bias)
+
+        # Stride-4 (downsampled 2x with stride-2 conv preserving fine edges) + Stride-8 -> P3 residual
+        self.s4_down = ConvGNAct(c4, head_dim // 2, kernel_size=3, stride=2, groups=8)
+        self.s8_proj = ConvGNAct(c8, head_dim, kernel_size=1)
+        self.s8_fuse = ConvGNAct(head_dim + head_dim // 2, head_dim, kernel_size=3)
+        self.s8_out = nn.Conv2d(head_dim, head_dim, kernel_size=1)
+        nn.init.zeros_(self.s8_out.weight)
+        nn.init.zeros_(self.s8_out.bias)
+
+    def forward_p4(self, s16: torch.Tensor, target_hw: Tuple[int, int]) -> torch.Tensor:
+        if s16.shape[-2:] != target_hw:
+            s16 = F.interpolate(s16, size=target_hw, mode="bilinear", align_corners=False)
+        return self.s16_out(self.s16_proj(s16))
+
+    def forward_p3(
+        self,
+        s4: torch.Tensor,
+        s8: torch.Tensor,
+        target_hw: Tuple[int, int],
+    ) -> torch.Tensor:
+        f4 = self.s4_down(s4)
+        if f4.shape[-2:] != target_hw:
+            f4 = F.interpolate(f4, size=target_hw, mode="bilinear", align_corners=False)
+        if s8.shape[-2:] != target_hw:
+            s8 = F.interpolate(s8, size=target_hw, mode="bilinear", align_corners=False)
+        f8 = self.s8_proj(s8)
+        return self.s8_out(self.s8_fuse(torch.cat([f8, f4], dim=1)))
+
+
 class AttentionCenterNetHead(nn.Module):
     """Multi-object CenterNet + FPN grounding head driven by Qwen3.5 attention peaks & visual features.
 
@@ -175,6 +226,7 @@ class AttentionCenterNetHead(nn.Module):
         use_stride8: bool = True,
         use_rgb_stem: bool = True,
         use_presence_gate: bool = True,
+        spatial_channels: Optional[Tuple[int, int, int]] = None,
     ) -> None:
         super().__init__()
         if feature_mode not in {"full", "attn_plus_vit", "attn_only"}:
@@ -184,6 +236,7 @@ class AttentionCenterNetHead(nn.Module):
         self.use_stride8 = use_stride8
         self.use_rgb_stem = bool(use_rgb_stem and use_stride8 and feature_mode != "attn_only")
         self.use_presence_gate = bool(use_presence_gate)
+        self.spatial_channels = tuple(spatial_channels) if spatial_channels is not None else None
 
         # 1. Attention selector & spatial encoder (stride 32)
         self.attn_selector = AttentionChannelSelector(attn_channels, attn_proj_dim)
@@ -221,6 +274,16 @@ class AttentionCenterNetHead(nn.Module):
             self.p3_block = None
             out_dim = head_dim
 
+        # 4b. Optional pretrained spatial backbone adapter (DINOv3 stride 4/8/16)
+        if self.spatial_channels is not None and feature_mode != "attn_only":
+            self.spatial_adapter: Optional[SpatialBackboneAdapter] = SpatialBackboneAdapter(
+                spatial_channels=self.spatial_channels,
+                fpn_dim=fpn_dim,
+                head_dim=head_dim,
+            )
+        else:
+            self.spatial_adapter = None
+
         # 5. Optional global presence gate (using pre-zscore attention stats + P5 + query_emb)
         if self.use_presence_gate:
             self.presence_gate = PresenceGate(
@@ -257,6 +320,7 @@ class AttentionCenterNetHead(nn.Module):
         query_emb: Optional[torch.Tensor] = None,
         attn_stats: Optional[torch.Tensor] = None,
         rgb: Optional[torch.Tensor] = None,
+        spatial_feats: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None,
     ) -> Dict[str, torch.Tensor]:
         _, _, hp, wp = attn_map.shape
         attn_feat, attn_prior = self.attn_selector(attn_map)
@@ -278,6 +342,8 @@ class AttentionCenterNetHead(nn.Module):
             if vit_pre.shape[-2:] != (h16, w16):
                 vit_pre = F.interpolate(vit_pre, size=(h16, w16), mode="bilinear", align_corners=False)
             p4 = p4 + self.vit_proj(vit_pre)
+        if self.spatial_adapter is not None and spatial_feats is not None:
+            p4 = p4 + self.spatial_adapter.forward_p4(spatial_feats[2], (h16, w16))
 
         p4 = self.p4_block1(p4, q_cond)
         p4 = self.p4_block2(p4, q_cond)
@@ -290,6 +356,8 @@ class AttentionCenterNetHead(nn.Module):
                 if rgb_feat.shape[-2:] != (h8, w8):
                     rgb_feat = F.interpolate(rgb_feat, size=(h8, w8), mode="bilinear", align_corners=False)
                 feat = feat + rgb_feat
+            if self.spatial_adapter is not None and spatial_feats is not None:
+                feat = feat + self.spatial_adapter.forward_p3(spatial_feats[0], spatial_feats[1], (h8, w8))
             feat = self.p3_block(feat, q_cond)
         else:
             feat = self.p3_up(p4)

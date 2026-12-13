@@ -31,7 +31,7 @@ BASE_DIR = Path(__file__).resolve().parent
 RUNS_DIR = BASE_DIR / "runs"
 UI_HTML_PATH = BASE_DIR / "ui.html"
 
-DEFAULT_CHECKPOINT = "runs/qwen35_centernet_v3_lora_10k/best.pt"
+DEFAULT_CHECKPOINT = "runs/qwen35_centernet_v4_dinov3_36k/best.pt"
 
 app = FastAPI(title="Qwen3.5 Attention-Guided CenterNet UI")
 
@@ -117,6 +117,7 @@ class ModelManager:
             lora_alpha=mcfg.get("lora_alpha", 32.0),
             lora_dropout=0.0,
             lora_targets=mcfg.get("lora_targets", ["q_proj", "k_proj", "v_proj"]),
+            spatial_backbone=mcfg.get("spatial_backbone", None),
         )
         if use_lora and "lora_state_dict" in ckpt:
             bb.load_lora_state_dict(ckpt["lora_state_dict"])
@@ -133,6 +134,7 @@ class ModelManager:
             use_stride8=mcfg["use_stride8"],
             use_rgb_stem=mcfg.get("use_rgb_stem", False),
             use_presence_gate=mcfg.get("use_presence_gate", False),
+            spatial_channels=ckpt.get("spatial_channels", None),
         ).to("cuda").eval()
         hd.load_state_dict(ckpt["head_state_dict"])
 
@@ -167,6 +169,7 @@ class ModelManager:
                     query_emb=feats.query_emb,
                     attn_stats=feats.attn_stats,
                     rgb=feats.rgb,
+                    spatial_feats=feats.spatial_feats,
                 )
                 # Decode with a low threshold (0.05) so the UI slider can filter detections instantaneously
                 boxes, scores = decode_centernet(

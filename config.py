@@ -21,6 +21,9 @@ class ModelConfig:
     use_stride8: bool = True
     # Fuse a lightweight RGB CNN stem (stride 8) aligned pixel-for-pixel with Qwen's resized image
     use_rgb_stem: bool = True
+    # Optional frozen pretrained timm spatial backbone (e.g. "convnext_tiny.dinov3_lvd1689m")
+    # extracting stride 4/8/16 boundary features aligned with Qwen's resized RGB input.
+    spatial_backbone: Optional[str] = None
     # Use global presence gate (query_emb + pre-zscore attn stats + pooled P5) to suppress empty queries
     use_presence_gate: bool = True
     # Head channel widths
@@ -50,6 +53,8 @@ class DataConfig:
     # Optional cap on number of (image, query) pairs per epoch for fast iteration (None = full dataset)
     max_train_samples: Optional[int] = 4000
     max_val_samples: Optional[int] = 500
+    # Draw a fresh slice from the full ~70k COCO pool each epoch when max_train_samples < total
+    resample_each_epoch: bool = False
     # Probability of sampling a negative query (category absent from image -> empty GT heatmap)
     neg_query_prob: float = 0.25
     # Optional list of category names to hold out from training for zero-shot open-vocab testing
