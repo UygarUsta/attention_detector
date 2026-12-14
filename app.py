@@ -31,7 +31,7 @@ BASE_DIR = Path(__file__).resolve().parent
 RUNS_DIR = BASE_DIR / "runs"
 UI_HTML_PATH = BASE_DIR / "ui.html"
 
-DEFAULT_CHECKPOINT = "runs/qwen35_centernet_v5_refcoco_3x3/best.pt"
+DEFAULT_CHECKPOINT = "runs/qwen35_centernet_v6_roi_p1/best.pt"
 
 app = FastAPI(title="Qwen3.5 Attention-Guided CenterNet UI")
 
@@ -136,6 +136,10 @@ class ModelManager:
             use_presence_gate=mcfg.get("use_presence_gate", False),
             spatial_channels=ckpt.get("spatial_channels", None),
             off_mode=mcfg.get("off_mode", "sigmoid"),
+            use_roi_refiner=bool(mcfg.get("use_roi_refiner", False)),
+            roi_output_size=int(mcfg.get("roi_output_size", 7)),
+            roi_context_scale=float(mcfg.get("roi_context_scale", 1.25)),
+            roi_score_alpha=float(mcfg.get("roi_score_alpha", 0.35)),
         ).to("cuda").eval()
         hd.load_state_dict(ckpt["head_state_dict"])
 
@@ -148,6 +152,8 @@ class ModelManager:
             "feature_mode": mcfg["feature_mode"],
             "use_lora": use_lora,
             "lora_layers": mcfg.get("lora_layers", []) if use_lora else [],
+            "use_roi_refiner": bool(mcfg.get("use_roi_refiner", False)),
+            "roi_top_k": int(mcfg.get("roi_top_k", 48)),
             "attn_layers": ckpt["attn_layers"],
             "epoch": ckpt.get("epoch"),
             "val_metrics": ckpt.get("val_metrics", {}),
@@ -173,13 +179,13 @@ class ModelManager:
                     spatial_feats=feats.spatial_feats,
                 )
                 # Decode with a low threshold (0.05) so the UI slider can filter detections instantaneously
-                boxes, scores = decode_centernet(
-                    preds["hm_logits"],
-                    preds["wh"],
-                    preds["off"],
+                boxes, scores = self.head.decode_and_refine(
+                    preds,
+                    query_emb=feats.query_emb,
                     score_thresh=0.05,
                     top_k=100,
                     nms_iou_thresh=nms_iou,
+                    roi_top_k=int(self.meta.get("roi_top_k", 48)),
                 )
 
                 presence_prob = (

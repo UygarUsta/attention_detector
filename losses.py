@@ -6,7 +6,7 @@ from typing import Dict, List, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torchvision.ops import generalized_box_iou_loss, nms
+from torchvision.ops import box_iou, generalized_box_iou_loss, nms
 
 
 def gaussian_radius(det_h: float, det_w: float, min_overlap: float = 0.7) -> float:
@@ -394,3 +394,135 @@ def decode_centernet(
         scores = scores[keep_idx]
 
     return boxes, scores
+
+
+@torch.no_grad()
+def sample_jittered_gt_boxes(
+    gt_boxes: torch.Tensor,
+    num_per_gt: int = 3,
+    min_iou: float = 0.35,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Generate synthetically shifted/scaled proposals around GT boxes for Stage-2 RoI training.
+
+    Teaches RoIBoxRefiner to recover from large off-center shifts (up to +-22% of box size)
+    and loose/tight scale errors even when Stage-1 misses or is already close.
+    """
+    if gt_boxes.numel() == 0 or num_per_gt <= 0:
+        return gt_boxes.new_zeros((0, 4)), gt_boxes.new_zeros((0,))
+
+    device = gt_boxes.device
+    gt = gt_boxes.float().clamp(0.0, 1.0)
+    x1, y1, x2, y2 = gt.unbind(dim=-1)
+    bw = (x2 - x1).clamp(min=1e-3)
+    bh = (y2 - y1).clamp(min=1e-3)
+    cx = 0.5 * (x1 + x2)
+    cy = 0.5 * (y1 + y2)
+
+    out_boxes: List[torch.Tensor] = []
+    out_scores: List[torch.Tensor] = []
+    n_gt = gt.shape[0]
+    for _ in range(num_per_gt):
+        dx = (torch.rand(n_gt, device=device) * 0.44 - 0.22) * bw
+        dy = (torch.rand(n_gt, device=device) * 0.44 - 0.22) * bh
+        sw = torch.rand(n_gt, device=device) * 0.55 + 0.75  # [0.75, 1.30]
+        sh = torch.rand(n_gt, device=device) * 0.55 + 0.75  # [0.75, 1.30]
+
+        ncx = cx + dx
+        ncy = cy + dy
+        nbw = (bw * sw).clamp(1e-3, 1.0)
+        nbh = (bh * sh).clamp(1e-3, 1.0)
+
+        px1 = (ncx - 0.5 * nbw).clamp(0.0, 1.0)
+        py1 = (ncy - 0.5 * nbh).clamp(0.0, 1.0)
+        px2 = (ncx + 0.5 * nbw).clamp(0.0, 1.0)
+        py2 = (ncy + 0.5 * nbh).clamp(0.0, 1.0)
+        px2 = torch.maximum(px2, (px1 + 1e-3).clamp(max=1.0))
+        py2 = torch.maximum(py2, (py1 + 1e-3).clamp(max=1.0))
+        px1 = torch.minimum(px1, (px2 - 1e-3).clamp(min=0.0))
+        py1 = torch.minimum(py1, (py2 - 1e-3).clamp(min=0.0))
+
+        cand = torch.stack([px1, py1, px2, py2], dim=-1)
+        # Keep only valid proposals whose IoU with their source GT is >= min_iou
+        ious = torch.diagonal(box_iou(cand, gt))
+        keep = ious >= min_iou
+        if keep.any():
+            cand_k = cand[keep]
+            # Realistic Stage-1 confidence score correlated loosely with IoU
+            sc_k = (0.25 + 0.60 * torch.rand(cand_k.shape[0], device=device)).clamp(0.15, 0.90)
+            out_boxes.append(cand_k)
+            out_scores.append(sc_k)
+
+    if not out_boxes:
+        return gt.new_zeros((0, 4)), gt.new_zeros((0,))
+    return torch.cat(out_boxes, dim=0), torch.cat(out_scores, dim=0)
+
+
+class RoIRefinerLoss(nn.Module):
+    """Loss for Stage-2 RoIBoxRefiner: L1 + GIoU on matched positive boxes + soft IoU BCE on all proposals."""
+
+    def __init__(
+        self,
+        pos_iou_thresh: float = 0.35,
+        l1_weight: float = 2.0,
+        giou_weight: float = 2.0,
+        iou_weight: float = 1.0,
+    ) -> None:
+        super().__init__()
+        self.pos_iou_thresh = float(pos_iou_thresh)
+        self.l1_weight = float(l1_weight)
+        self.giou_weight = float(giou_weight)
+        self.iou_weight = float(iou_weight)
+
+    def forward(
+        self,
+        proposals: torch.Tensor,
+        refined: Dict[str, torch.Tensor],
+        gt_boxes: torch.Tensor,
+    ) -> Dict[str, torch.Tensor]:
+        refined_boxes = refined["refined_boxes"].float()
+        iou_logits = refined["iou_logits"].float()
+        device = refined_boxes.device
+        zero = refined_boxes.new_tensor(0.0)
+
+        if proposals.shape[0] == 0:
+            return {"loss_roi": zero, "loss_roi_box": zero, "loss_roi_iou": zero}
+
+        gt = gt_boxes.to(device=device, dtype=torch.float32).clamp(0.0, 1.0)
+        if gt.shape[0] > 0:
+            pre_iou_mat = box_iou(proposals.float(), gt)  # (N, G)
+            best_pre_iou, best_gt_idx = pre_iou_mat.max(dim=1)
+            pos_mask = best_pre_iou >= self.pos_iou_thresh
+
+            if pos_mask.any():
+                pred_pos = refined_boxes[pos_mask]
+                gt_pos = gt[best_gt_idx[pos_mask]]
+                pred_pos_safe = torch.stack(
+                    [
+                        torch.minimum(pred_pos[:, 0], pred_pos[:, 2] - 1e-4),
+                        torch.minimum(pred_pos[:, 1], pred_pos[:, 3] - 1e-4),
+                        torch.maximum(pred_pos[:, 2], pred_pos[:, 0] + 1e-4),
+                        torch.maximum(pred_pos[:, 3], pred_pos[:, 1] + 1e-4),
+                    ],
+                    dim=-1,
+                )
+                l1 = F.l1_loss(pred_pos_safe, gt_pos, reduction="mean")
+                giou = generalized_box_iou_loss(pred_pos_safe, gt_pos, reduction="mean")
+                loss_box = self.l1_weight * l1 + self.giou_weight * giou
+            else:
+                loss_box = zero
+
+            # Calibrate IoU head against actual post-refinement IoU (detached) across all proposals
+            with torch.no_grad():
+                post_iou_mat = box_iou(refined_boxes.detach(), gt)
+                target_iou = post_iou_mat.max(dim=1).values.clamp(0.0, 1.0)
+        else:
+            loss_box = zero
+            target_iou = torch.zeros_like(iou_logits)
+
+        loss_iou = F.binary_cross_entropy_with_logits(iou_logits, target_iou, reduction="mean")
+        loss_roi = loss_box + self.iou_weight * loss_iou
+        return {
+            "loss_roi": loss_roi,
+            "loss_roi_box": loss_box.detach(),
+            "loss_roi_iou": loss_iou.detach(),
+        }

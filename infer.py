@@ -63,6 +63,10 @@ def main() -> None:
         use_presence_gate=mcfg.get("use_presence_gate", False),
         spatial_channels=ckpt.get("spatial_channels", None),
         off_mode=mcfg.get("off_mode", "sigmoid"),
+        use_roi_refiner=bool(mcfg.get("use_roi_refiner", False)),
+        roi_output_size=int(mcfg.get("roi_output_size", 7)),
+        roi_context_scale=float(mcfg.get("roi_context_scale", 1.25)),
+        roi_score_alpha=float(mcfg.get("roi_score_alpha", 0.35)),
     ).to("cuda").eval()
     head.load_state_dict(ckpt["head_state_dict"])
 
@@ -79,13 +83,13 @@ def main() -> None:
             rgb=feats.rgb,
             spatial_feats=feats.spatial_feats,
         )
-        boxes, scores = decode_centernet(
-            preds["hm_logits"],
-            preds["wh"],
-            preds["off"],
+        boxes, scores = head.decode_and_refine(
+            preds,
+            query_emb=feats.query_emb,
             score_thresh=args.score_thresh,
             top_k=args.top_k,
             nms_iou_thresh=args.nms_iou,
+            roi_top_k=int(mcfg.get("roi_top_k", 48)),
         )
     dt_ms = (time.time() - t0) * 1000.0
 

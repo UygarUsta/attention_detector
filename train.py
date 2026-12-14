@@ -19,7 +19,7 @@ from backbone import Qwen35BackboneExtractor
 from config import DataConfig, ExperimentConfig, ModelConfig, TrainConfig
 from dataset import CocoGroundingDataset, MixedGroundingDataset, RefCocoGroundingDataset, identity_collate
 from head import AttentionCenterNetHead
-from losses import CenterNetGroundingLoss, decode_centernet
+from losses import CenterNetGroundingLoss, RoIRefinerLoss, decode_centernet, sample_jittered_gt_boxes
 from metrics import GroundingEvaluator
 from viz import save_grounding_visualization, save_training_curves
 
@@ -59,6 +59,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--spatial-backbone", type=str, default=None, help="Optional frozen timm spatial backbone (e.g. convnext_tiny.dinov3_lvd1689m)")
     p.add_argument("--no-presence-gate", action="store_true", help="Disable global presence gate")
     p.add_argument("--off-mode", type=str, default="sigmoid", choices=["sigmoid", "wide"])
+    p.add_argument("--use-roi-refiner", action="store_true", help="Enable Stage-2 RoIAlign (7x7) Box & IoU Refiner (v6)")
+    p.add_argument("--roi-context-scale", type=float, default=1.25)
+    p.add_argument("--roi-score-alpha", type=float, default=0.35)
+    p.add_argument("--roi-top-k", type=int, default=48)
     p.add_argument("--prompt-diversity", action="store_true", help="Randomize prompt template phrasing during training")
     p.add_argument("--max-pixels", type=int, default=768 * 768)
     p.add_argument("--min-pixels", type=int, default=256 * 256)
@@ -85,6 +89,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--neg-loss-norm", type=float, default=4.0)
     p.add_argument("--giou-weight", type=float, default=2.0)
     p.add_argument("--box-radius", type=int, default=0, help="Center neighborhood radius for multi-positive box loss (0=1x1, 1=3x3)")
+    p.add_argument("--freeze-stage1", action="store_true", help="Freeze Qwen LoRA + Stage-1 CenterNet head; train only Stage-2 RoI refiner")
+    p.add_argument("--roi-loss-weight", type=float, default=1.0)
+    p.add_argument("--roi-jitter-per-gt", type=int, default=3)
     p.add_argument("--holdout-categories", type=str, nargs="*", default=[])
 
     p.add_argument("--output-dir", type=str, default="runs/qwen35_centernet_v1")
@@ -145,13 +152,13 @@ def evaluate(
             rgb=feats.rgb,
             spatial_feats=feats.spatial_feats,
         )
-        pred_boxes, pred_scores = decode_centernet(
-            preds["hm_logits"],
-            preds["wh"],
-            preds["off"],
+        pred_boxes, pred_scores = head.decode_and_refine(
+            preds,
+            query_emb=feats.query_emb,
             score_thresh=0.05,  # Low threshold for full PR/AP curve; operating point evaluated at cfg.train.score_thresh
             top_k=cfg.train.top_k,
             nms_iou_thresh=cfg.train.nms_iou_thresh,
+            roi_top_k=cfg.model.roi_top_k,
         )
         evaluator.add(
             pred_boxes=pred_boxes,
@@ -205,6 +212,10 @@ def main() -> None:
             spatial_backbone=args.spatial_backbone,
             use_presence_gate=not args.no_presence_gate,
             off_mode=args.off_mode,
+            use_roi_refiner=args.use_roi_refiner,
+            roi_context_scale=args.roi_context_scale,
+            roi_score_alpha=args.roi_score_alpha,
+            roi_top_k=args.roi_top_k,
             prompt_diversity=args.prompt_diversity,
             min_pixels=args.min_pixels,
             max_pixels=args.max_pixels,
@@ -241,6 +252,9 @@ def main() -> None:
             giou_weight=args.giou_weight,
             neg_loss_norm=args.neg_loss_norm,
             box_radius=args.box_radius,
+            freeze_stage1=args.freeze_stage1,
+            roi_loss_weight=args.roi_loss_weight,
+            roi_jitter_per_gt=args.roi_jitter_per_gt,
             log_every=args.log_every,
             save_every=args.save_every,
             vis_samples=args.vis_samples,
@@ -293,14 +307,28 @@ def main() -> None:
         use_presence_gate=cfg.model.use_presence_gate,
         spatial_channels=backbone.spatial_channels,
         off_mode=cfg.model.off_mode,
+        use_roi_refiner=cfg.model.use_roi_refiner,
+        roi_output_size=cfg.model.roi_output_size,
+        roi_context_scale=cfg.model.roi_context_scale,
+        roi_score_alpha=cfg.model.roi_score_alpha,
     ).to("cuda")
+
+    if cfg.train.freeze_stage1:
+        if not cfg.model.use_roi_refiner:
+            raise ValueError("--freeze-stage1 requires --use-roi-refiner.")
+        head.set_stage1_frozen(True)
+        for p in lora_params:
+            p.requires_grad = False
+        lora_params = []
+        n_lora = 0
 
     head_params = [p for p in head.parameters() if p.requires_grad]
     n_params = sum(p.numel() for p in head_params)
     print(
         f"[Init] CenterNet Head ({cfg.model.feature_mode}, stride8={cfg.model.use_stride8}, "
         f"rgb_stem={head.use_rgb_stem}, spatial_adapter={head.spatial_adapter is not None}, "
-        f"presence_gate={head.use_presence_gate}, off_mode={head.off_mode}, box_radius={cfg.train.box_radius}) "
+        f"presence_gate={head.use_presence_gate}, off_mode={head.off_mode}, box_radius={cfg.train.box_radius}, "
+        f"roi_refiner={head.use_roi_refiner}, freeze_stage1={cfg.train.freeze_stage1}) "
         f"trainable params: {n_params/1e6:.2f}M (+ {n_lora/1e6:.2f}M LoRA = {(n_params+n_lora)/1e6:.2f}M total)"
     )
 
@@ -312,6 +340,7 @@ def main() -> None:
         neg_loss_norm=cfg.train.neg_loss_norm,
         box_radius=cfg.train.box_radius,
     )
+    roi_criterion = RoIRefinerLoss() if cfg.model.use_roi_refiner else None
     param_groups = [{"params": head_params, "lr": cfg.train.lr, "base_lr": cfg.train.lr}]
     if lora_params:
         param_groups.append({"params": lora_params, "lr": cfg.train.lora_lr, "base_lr": cfg.train.lora_lr})
@@ -578,11 +607,21 @@ def main() -> None:
             collate_fn=identity_collate,
         )
 
-        head.train()
-        backbone.set_lora_train(True)
+        stage1_grad = not cfg.train.freeze_stage1
+        head.set_train_mode(stage1_frozen=cfg.train.freeze_stage1)
+        backbone.set_lora_train(cfg.model.use_lora and stage1_grad)
         optimizer.zero_grad(set_to_none=True)
 
-        running = {"loss": 0.0, "loss_hm": 0.0, "loss_wh": 0.0, "loss_off": 0.0, "loss_giou": 0.0, "loss_pres": 0.0}
+        running = {
+            "loss": 0.0,
+            "loss_hm": 0.0,
+            "loss_wh": 0.0,
+            "loss_off": 0.0,
+            "loss_giou": 0.0,
+            "loss_pres": 0.0,
+            "loss_rbox": 0.0,
+            "loss_riou": 0.0,
+        }
         window_n = 0
         t_ep = time.time()
         t_win = time.time()
@@ -599,20 +638,83 @@ def main() -> None:
                 else None
             )
             feats = backbone.extract(
-                sample["image"], sample["query"], enable_grad=cfg.model.use_lora, prompt_template=p_tmpl
+                sample["image"],
+                sample["query"],
+                enable_grad=(cfg.model.use_lora and stage1_grad),
+                prompt_template=p_tmpl,
             )
-            preds = head(
-                attn_map=feats.attn_map,
-                llm_vis=feats.llm_vis,
-                vit_pre=feats.vit_pre,
-                query_emb=feats.query_emb,
-                attn_stats=feats.attn_stats,
-                rgb=feats.rgb,
-                spatial_feats=feats.spatial_feats,
-            )
-            losses = criterion(preds, sample["boxes"])
-            scaled_loss = losses["loss"] / float(cfg.train.grad_accum_steps)
-            scaled_loss.backward()
+            with torch.set_grad_enabled(stage1_grad):
+                preds = head(
+                    attn_map=feats.attn_map,
+                    llm_vis=feats.llm_vis,
+                    vit_pre=feats.vit_pre,
+                    query_emb=feats.query_emb,
+                    attn_stats=feats.attn_stats,
+                    rgb=feats.rgb,
+                    spatial_feats=feats.spatial_feats,
+                )
+            zero_t = preds["hm_logits"].new_tensor(0.0)
+            if stage1_grad:
+                losses = criterion(preds, sample["boxes"])
+            else:
+                losses = {
+                    "loss": zero_t,
+                    "loss_hm": zero_t,
+                    "loss_wh": zero_t,
+                    "loss_off": zero_t,
+                    "loss_giou": zero_t,
+                    "loss_pres": zero_t,
+                }
+            losses["loss_rbox"] = zero_t
+            losses["loss_riou"] = zero_t
+
+            if cfg.model.use_roi_refiner and roi_criterion is not None:
+                with torch.no_grad():
+                    p_boxes, p_scores = decode_centernet(
+                        preds["hm_logits"],
+                        preds["wh"],
+                        preds["off"],
+                        score_thresh=0.03,
+                        top_k=32,
+                        nms_iou_thresh=0.80,
+                    )
+                    if p_boxes.shape[0] < 4:
+                        p_boxes, p_scores = decode_centernet(
+                            preds["hm_logits"],
+                            preds["wh"],
+                            preds["off"],
+                            score_thresh=0.0,
+                            top_k=4,
+                            nms_iou_thresh=0.80,
+                        )
+                    gt_dev = sample["boxes"].to(preds["hm_logits"].device)
+                    j_boxes, j_scores = sample_jittered_gt_boxes(
+                        gt_dev, num_per_gt=cfg.train.roi_jitter_per_gt
+                    )
+                    if j_boxes.shape[0] > 0:
+                        prop_boxes = torch.cat([p_boxes, j_boxes], dim=0)
+                        prop_scores = torch.cat([p_scores, j_scores], dim=0)
+                    else:
+                        prop_boxes, prop_scores = p_boxes, p_scores
+
+                refined = head.refine_proposals(
+                    preds,
+                    prop_boxes,
+                    prop_scores,
+                    query_emb=feats.query_emb,
+                    detach_stage1=cfg.train.freeze_stage1,
+                )
+                roi_losses = roi_criterion(prop_boxes, refined, gt_dev)
+                losses["loss_rbox"] = roi_losses["loss_roi_box"]
+                losses["loss_riou"] = roi_losses["loss_roi_iou"]
+                if stage1_grad:
+                    losses["loss"] = losses["loss"] + cfg.train.roi_loss_weight * roi_losses["loss_roi"]
+                else:
+                    losses["loss"] = roi_losses["loss_roi"]
+
+            if losses["loss"].requires_grad:
+                scaled_loss = losses["loss"] / float(cfg.train.grad_accum_steps)
+                scaled_loss.backward()
 
             for k in running:
                 running[k] += float(losses[k].item())
@@ -642,6 +744,8 @@ def main() -> None:
                     "loss_off": round(running["loss_off"] / window_n, 4),
                     "loss_giou": round(running["loss_giou"] / window_n, 4),
                     "loss_pres": round(running["loss_pres"] / window_n, 4),
+                    "loss_rbox": round(running["loss_rbox"] / window_n, 4),
+                    "loss_riou": round(running["loss_riou"] / window_n, 4),
                     "lr": lr_now,
                     "ips": round(ips, 2),
                 }
@@ -650,11 +754,22 @@ def main() -> None:
                     sf.write(json.dumps(srec) + "\n")
                 if len(step_logs) % 4 == 0 or (stop_state["requested"] and is_update):
                     save_training_curves(step_logs, history, out_dir / "training_curves.png")
+                if cfg.train.freeze_stage1:
+                    detail = f"rbox={srec['loss_rbox']:.3f}, riou={srec['loss_riou']:.3f}"
+                elif cfg.model.use_roi_refiner:
+                    detail = (
+                        f"hm={srec['loss_hm']:.3f}, wh={srec['loss_wh']:.3f}, off={srec['loss_off']:.3f}, "
+                        f"giou={srec['loss_giou']:.3f}, pres={srec['loss_pres']:.3f}, "
+                        f"rbox={srec['loss_rbox']:.3f}, riou={srec['loss_riou']:.3f}"
+                    )
+                else:
+                    detail = (
+                        f"hm={srec['loss_hm']:.3f}, wh={srec['loss_wh']:.3f}, "
+                        f"off={srec['loss_off']:.3f}, giou={srec['loss_giou']:.3f}, pres={srec['loss_pres']:.3f}"
+                    )
                 print(
                     f"Epoch {epoch+1}/{cfg.train.epochs} [{step_idx}/{n_epoch_samples}] "
-                    f"loss={srec['loss']:.4f} "
-                    f"(hm={srec['loss_hm']:.3f}, wh={srec['loss_wh']:.3f}, "
-                    f"off={srec['loss_off']:.3f}, giou={srec['loss_giou']:.3f}, pres={srec['loss_pres']:.3f}) "
+                    f"loss={srec['loss']:.4f} ({detail}) "
                     f"lr={lr_now:.2e} | {ips:.2f} img/s | peakVRAM={torch.cuda.max_memory_allocated()/1e9:.2f}GB",
                     flush=True,
                 )

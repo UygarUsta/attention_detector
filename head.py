@@ -5,6 +5,7 @@ from typing import Dict, Optional, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torchvision.ops import nms, roi_align
 
 
 class ConvGNAct(nn.Module):
@@ -201,6 +202,199 @@ class SpatialBackboneAdapter(nn.Module):
         return self.s8_out(self.s8_fuse(torch.cat([f8, f4], dim=1)))
 
 
+class RoIBoxRefiner(nn.Module):
+    """Lightweight Stage-2 RoIAlign (7x7) Box & IoU Refiner on stride-4 DINOv3 + FPN P3 features.
+
+    Crops a context-expanded (e.g. 1.25x) 7x7 RoI around each Stage-1 proposal so the network sees
+    directly across all 4 box edges and can snap off-center/loose proposals onto true object borders:
+      - Zero-initialized box delta head (dx1, dy1, dx2, dy2) -> Step-0 boxes match Stage-1 identically.
+      - IoU-aware quality head -> calibrates final confidence to actual refined box tightness.
+    """
+
+    def __init__(
+        self,
+        p3_dim: int = 128,
+        s4_dim: Optional[int] = None,
+        query_dim: Optional[int] = None,
+        refine_dim: int = 128,
+        roi_output_size: int = 7,
+        context_scale: float = 1.25,
+        score_alpha: float = 0.35,
+    ) -> None:
+        super().__init__()
+        self.s4_dim = s4_dim
+        self.roi_output_size = int(roi_output_size)
+        self.context_scale = float(context_scale)
+        self.score_alpha = float(score_alpha)
+
+        self.p3_proj = ConvGNAct(p3_dim, 96, kernel_size=1)
+        fuse_in = 96 + 2  # p3_proj (96) + hm_prob (1) + attn_prior (1)
+        if s4_dim is not None:
+            self.s4_proj = ConvGNAct(s4_dim, 96, kernel_size=1)
+            fuse_in += 96
+        else:
+            self.s4_proj = None
+
+        self.p2_fuse = ConvGNAct(fuse_in, refine_dim, kernel_size=3)
+
+        # Preserve 7x7 spatial layout so top/bottom/left/right cells correspond to the 4 edges
+        self.roi_convs = nn.Sequential(
+            ConvGNAct(refine_dim, refine_dim, kernel_size=3),
+            ConvGNAct(refine_dim, refine_dim, kernel_size=3),
+            ConvGNAct(refine_dim, 32, kernel_size=1, groups=8),
+        )
+        self.geom_proj = nn.Sequential(
+            nn.Linear(5, 32),
+            nn.SiLU(inplace=True),
+        )
+        flat_dim = 32 * self.roi_output_size * self.roi_output_size + 32
+        self.fc = nn.Sequential(
+            nn.Linear(flat_dim, 256),
+            nn.LayerNorm(256),
+            nn.SiLU(inplace=True),
+        )
+
+        if query_dim is not None:
+            self.query_film = nn.Sequential(
+                nn.Linear(query_dim, 128),
+                nn.SiLU(inplace=True),
+                nn.Linear(128, 512),
+            )
+            nn.init.zeros_(self.query_film[-1].weight)
+            nn.init.zeros_(self.query_film[-1].bias)
+        else:
+            self.query_film = None
+
+        self.delta_head = nn.Linear(256, 4)
+        # Zero-init so Step-0 refined boxes are bit-for-bit identical to Stage-1 boxes
+        nn.init.zeros_(self.delta_head.weight)
+        nn.init.zeros_(self.delta_head.bias)
+
+        self.iou_head = nn.Linear(256, 1)
+        nn.init.zeros_(self.iou_head.weight)
+        nn.init.zeros_(self.iou_head.bias)
+
+    def build_refine_map(
+        self,
+        p3_feat: torch.Tensor,
+        hm_logits: torch.Tensor,
+        attn_prior: torch.Tensor,
+        spatial_s4: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        if spatial_s4 is not None and self.s4_proj is not None:
+            h4, w4 = spatial_s4.shape[-2:]
+        else:
+            h4, w4 = p3_feat.shape[-2] * 2, p3_feat.shape[-1] * 2
+
+        p3_up = F.interpolate(self.p3_proj(p3_feat), size=(h4, w4), mode="bilinear", align_corners=False)
+        hm_up = F.interpolate(torch.sigmoid(hm_logits.float()), size=(h4, w4), mode="bilinear", align_corners=False)
+        pr_up = F.interpolate(attn_prior.float(), size=(h4, w4), mode="bilinear", align_corners=False)
+
+        parts = [p3_up, hm_up, pr_up]
+        if spatial_s4 is not None and self.s4_proj is not None:
+            parts.insert(0, self.s4_proj(spatial_s4))
+        return self.p2_fuse(torch.cat(parts, dim=1))
+
+    def forward(
+        self,
+        p2_map: torch.Tensor,
+        boxes_xyxy_norm: torch.Tensor,
+        stage1_scores: torch.Tensor,
+        query_emb: Optional[torch.Tensor] = None,
+    ) -> Dict[str, torch.Tensor]:
+        """Refine N proposals for a single image (B=1).
+
+        Args:
+            p2_map: (1, C, H4, W4) stride-4 fused feature map.
+            boxes_xyxy_norm: (N, 4) normalized [x1, y1, x2, y2] in [0, 1].
+            stage1_scores: (N,) Stage-1 confidence scores in [0, 1].
+            query_emb: optional (1, Q) text query embedding.
+        """
+        n = boxes_xyxy_norm.shape[0]
+        if n == 0:
+            empty_b = boxes_xyxy_norm.new_zeros((0, 4))
+            empty_s = boxes_xyxy_norm.new_zeros((0,))
+            return {
+                "refined_boxes": empty_b,
+                "iou_logits": empty_s,
+                "iou_pred": empty_s,
+                "refined_scores": empty_s,
+                "deltas": empty_b,
+            }
+
+        _, _, h4, w4 = p2_map.shape
+        boxes = boxes_xyxy_norm.float().clamp(0.0, 1.0)
+        x1, y1, x2, y2 = boxes.unbind(dim=-1)
+        bw = (x2 - x1).clamp(min=1e-3)
+        bh = (y2 - y1).clamp(min=1e-3)
+        cx = 0.5 * (x1 + x2)
+        cy = 0.5 * (y1 + y2)
+
+        # Expand crop box by context_scale so RoI sees across all 4 boundaries
+        half_w = 0.5 * bw * self.context_scale
+        half_h = 0.5 * bh * self.context_scale
+        rx1 = (cx - half_w).clamp(0.0, 1.0) * float(w4)
+        ry1 = (cy - half_h).clamp(0.0, 1.0) * float(h4)
+        rx2 = (cx + half_w).clamp(0.0, 1.0) * float(w4)
+        ry2 = (cy + half_h).clamp(0.0, 1.0) * float(h4)
+        rx2 = torch.maximum(rx2, rx1 + 1.0)
+        ry2 = torch.maximum(ry2, ry1 + 1.0)
+
+        batch_idx = torch.zeros((n, 1), dtype=p2_map.dtype, device=p2_map.device)
+        rois = torch.cat([batch_idx, torch.stack([rx1, ry1, rx2, ry2], dim=-1).to(p2_map.dtype)], dim=-1)
+
+        pooled = roi_align(
+            p2_map,
+            rois,
+            output_size=(self.roi_output_size, self.roi_output_size),
+            spatial_scale=1.0,
+            sampling_ratio=2,
+            aligned=True,
+        )  # (N, C, S, S)
+
+        spatial_vec = self.roi_convs(pooled).flatten(1)  # (N, 32*S*S)
+        geom = torch.stack([cx, cy, bw, bh, stage1_scores.float().clamp(0.0, 1.0)], dim=-1)
+        geom_vec = self.geom_proj(geom)
+
+        vec = self.fc(torch.cat([spatial_vec, geom_vec], dim=-1))  # (N, 256)
+        if self.query_film is not None and query_emb is not None:
+            gb = self.query_film(query_emb.float())  # (1, 512)
+            gamma, beta = gb.chunk(2, dim=-1)
+            vec = vec * (1.0 + gamma) + beta
+
+        # Bounded per-edge offset in (-0.5, +0.5) of box width/height
+        deltas = 0.5 * torch.tanh(self.delta_head(vec))  # (N, 4) -> (dx1, dy1, dx2, dy2)
+        nx1 = (x1 + deltas[:, 0] * bw).clamp(0.0, 1.0)
+        ny1 = (y1 + deltas[:, 1] * bh).clamp(0.0, 1.0)
+        nx2 = (x2 + deltas[:, 2] * bw).clamp(0.0, 1.0)
+        ny2 = (y2 + deltas[:, 3] * bh).clamp(0.0, 1.0)
+
+        # Guarantee valid non-inverted boxes
+        fx1 = torch.minimum(nx1, nx2)
+        fx2 = torch.maximum(nx1, nx2)
+        fy1 = torch.minimum(ny1, ny2)
+        fy2 = torch.maximum(ny1, ny2)
+        fx2 = torch.maximum(fx2, (fx1 + 1e-4).clamp(max=1.0))
+        fy2 = torch.maximum(fy2, (fy1 + 1e-4).clamp(max=1.0))
+        fx1 = torch.minimum(fx1, (fx2 - 1e-4).clamp(min=0.0))
+        fy1 = torch.minimum(fy1, (fy2 - 1e-4).clamp(min=0.0))
+        refined_boxes = torch.stack([fx1, fy1, fx2, fy2], dim=-1)
+
+        iou_logits = self.iou_head(vec).squeeze(-1)  # (N,)
+        iou_pred = torch.sigmoid(iou_logits)
+        s1 = stage1_scores.float().clamp(1e-6, 1.0)
+        alpha = self.score_alpha
+        refined_scores = (s1 ** (1.0 - alpha)) * (iou_pred.clamp(1e-6, 1.0) ** alpha)
+
+        return {
+            "refined_boxes": refined_boxes,
+            "iou_logits": iou_logits,
+            "iou_pred": iou_pred,
+            "refined_scores": refined_scores,
+            "deltas": deltas,
+        }
+
+
 class AttentionCenterNetHead(nn.Module):
     """Multi-object CenterNet + FPN grounding head driven by Qwen3.5 attention peaks & visual features.
 
@@ -228,6 +422,10 @@ class AttentionCenterNetHead(nn.Module):
         use_presence_gate: bool = True,
         spatial_channels: Optional[Tuple[int, int, int]] = None,
         off_mode: str = "sigmoid",
+        use_roi_refiner: bool = False,
+        roi_output_size: int = 7,
+        roi_context_scale: float = 1.25,
+        roi_score_alpha: float = 0.35,
     ) -> None:
         super().__init__()
         if feature_mode not in {"full", "attn_plus_vit", "attn_only"}:
@@ -241,6 +439,7 @@ class AttentionCenterNetHead(nn.Module):
         self.use_presence_gate = bool(use_presence_gate)
         self.spatial_channels = tuple(spatial_channels) if spatial_channels is not None else None
         self.off_mode = off_mode
+        self.use_roi_refiner = bool(use_roi_refiner)
 
         # 1. Attention selector & spatial encoder (stride 32)
         self.attn_selector = AttentionChannelSelector(attn_channels, attn_proj_dim)
@@ -315,6 +514,135 @@ class AttentionCenterNetHead(nn.Module):
             ConvGNAct(out_dim, out_dim // 2, kernel_size=3),
             nn.Conv2d(out_dim // 2, 2, kernel_size=1),
         )
+
+        # 7. Optional Stage-2 RoIAlign (7x7) Box & IoU Refiner (v6)
+        if self.use_roi_refiner:
+            s4_dim = self.spatial_channels[0] if self.spatial_channels is not None else None
+            self.roi_refiner: Optional[RoIBoxRefiner] = RoIBoxRefiner(
+                p3_dim=out_dim,
+                s4_dim=s4_dim,
+                query_dim=q_dim,
+                refine_dim=head_dim,
+                roi_output_size=roi_output_size,
+                context_scale=roi_context_scale,
+                score_alpha=roi_score_alpha,
+            )
+        else:
+            self.roi_refiner = None
+
+    def set_stage1_frozen(self, frozen: bool = True) -> None:
+        """Freeze or unfreeze all Stage-1 CenterNet/FPN params while keeping roi_refiner trainable."""
+        for name, param in self.named_parameters():
+            if name.startswith("roi_refiner."):
+                param.requires_grad = True
+            else:
+                param.requires_grad = not frozen
+
+    def set_train_mode(self, stage1_frozen: bool = False) -> None:
+        """Put trainable modules in train mode and frozen Stage-1 modules in eval mode."""
+        if not stage1_frozen:
+            self.train()
+            return
+        self.eval()
+        if self.roi_refiner is not None:
+            self.roi_refiner.train()
+
+    def refine_proposals(
+        self,
+        preds: Dict[str, torch.Tensor],
+        boxes_xyxy_norm: torch.Tensor,
+        stage1_scores: torch.Tensor,
+        query_emb: Optional[torch.Tensor] = None,
+        detach_stage1: bool = False,
+    ) -> Dict[str, torch.Tensor]:
+        """Run Stage-2 RoIAlign box & IoU refinement on candidate proposals."""
+        assert self.roi_refiner is not None, "RoIBoxRefiner is not enabled on this head."
+        p3_feat = preds["p3_feat"]
+        hm_logits = preds["hm_logits"]
+        attn_prior = preds["attn_prior"]
+        spatial_s4 = preds.get("spatial_s4", None)
+        q_cond = query_emb if self.feature_mode != "attn_only" else None
+        if detach_stage1:
+            p3_feat = p3_feat.detach()
+            hm_logits = hm_logits.detach()
+            attn_prior = attn_prior.detach()
+            if spatial_s4 is not None:
+                spatial_s4 = spatial_s4.detach()
+            if q_cond is not None:
+                q_cond = q_cond.detach()
+        p2_map = self.roi_refiner.build_refine_map(
+            p3_feat=p3_feat,
+            hm_logits=hm_logits,
+            attn_prior=attn_prior,
+            spatial_s4=spatial_s4,
+        )
+        return self.roi_refiner(
+            p2_map=p2_map,
+            boxes_xyxy_norm=boxes_xyxy_norm,
+            stage1_scores=stage1_scores,
+            query_emb=q_cond,
+        )
+
+    @torch.no_grad()
+    def decode_and_refine(
+        self,
+        preds: Dict[str, torch.Tensor],
+        query_emb: Optional[torch.Tensor] = None,
+        score_thresh: float = 0.25,
+        top_k: int = 100,
+        nms_iou_thresh: float = 0.65,
+        roi_top_k: int = 48,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Decode Stage-1 CenterNet peaks and (if enabled) refine with Stage-2 RoIAlign + IoU rescoring."""
+        from losses import decode_centernet
+
+        if self.roi_refiner is None:
+            return decode_centernet(
+                preds["hm_logits"],
+                preds["wh"],
+                preds["off"],
+                score_thresh=score_thresh,
+                top_k=top_k,
+                nms_iou_thresh=nms_iou_thresh,
+            )
+
+        # Stage 1: propose candidate boxes with loose pre-NMS threshold so close peaks compete after refinement
+        pre_thresh = min(0.05, score_thresh)
+        prop_boxes, prop_scores = decode_centernet(
+            preds["hm_logits"],
+            preds["wh"],
+            preds["off"],
+            score_thresh=pre_thresh,
+            top_k=max(roi_top_k, top_k),
+            nms_iou_thresh=0.85,
+        )
+        if prop_boxes.shape[0] > roi_top_k:
+            prop_boxes = prop_boxes[:roi_top_k]
+            prop_scores = prop_scores[:roi_top_k]
+        if prop_boxes.shape[0] == 0:
+            return prop_boxes, prop_scores
+
+        ref = self.refine_proposals(preds, prop_boxes, prop_scores, query_emb=query_emb, detach_stage1=True)
+        boxes = ref["refined_boxes"]
+        scores = ref["refined_scores"]
+
+        # Sort descending by calibrated score, apply final threshold & NMS
+        order = torch.argsort(scores, descending=True)
+        boxes = boxes[order]
+        scores = scores[order]
+
+        keep = scores >= score_thresh
+        boxes = boxes[keep]
+        scores = scores[keep]
+
+        if nms_iou_thresh is not None and 0.0 < nms_iou_thresh < 1.0 and boxes.shape[0] > 1:
+            keep_idx = nms(boxes, scores, nms_iou_thresh)
+            boxes = boxes[keep_idx]
+            scores = scores[keep_idx]
+        if boxes.shape[0] > top_k:
+            boxes = boxes[:top_k]
+            scores = scores[:top_k]
+        return boxes, scores
 
     def forward(
         self,
@@ -391,4 +719,8 @@ class AttentionCenterNetHead(nn.Module):
         }
         if presence_logit is not None:
             out["presence_logit"] = presence_logit
+        if self.roi_refiner is not None:
+            out["p3_feat"] = feat
+            if spatial_feats is not None:
+                out["spatial_s4"] = spatial_feats[0]
         return out

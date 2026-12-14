@@ -5,7 +5,13 @@ import torch
 
 from dataset import CocoGroundingDataset, MixedGroundingDataset, RefCocoGroundingDataset
 from head import AttentionCenterNetHead
-from losses import CenterNetGroundingLoss, build_centernet_targets, decode_centernet
+from losses import (
+    CenterNetGroundingLoss,
+    RoIRefinerLoss,
+    build_centernet_targets,
+    decode_centernet,
+    sample_jittered_gt_boxes,
+)
 from metrics import GroundingEvaluator
 
 
@@ -68,6 +74,60 @@ def main() -> None:
     assert t["gt_indices"].shape[0] == 18, f"Expected 2*9=18 non-overlapping 3x3 cells, got {t['gt_indices'].shape[0]}"
     assert t["gt_off"].min().item() >= -1.0 and t["gt_off"].max().item() <= 2.0
     print(f"[OK] 3x3 targets: cells={t['gt_indices'].shape[0]}, off_range=[{t['gt_off'].min():.2f}, {t['gt_off'].max():.2f}]")
+
+    # Verify v6 Stage-2 RoIAlign Box + IoU Refiner (zero-init parity + freeze-stage1 grad flow + neg query)
+    head_r = AttentionCenterNetHead(
+        attn_channels=96,
+        llm_dim=2048,
+        vit_dim=1024,
+        feature_mode="full",
+        use_stride8=True,
+        spatial_channels=(96, 192, 384),
+        off_mode="wide",
+        use_roi_refiner=True,
+    ).to(device)
+    head_r.set_stage1_frozen(True)
+    head_r.set_train_mode(stage1_frozen=True)
+    roi_params = [p for p in head_r.parameters() if p.requires_grad]
+    n_roi = sum(p.numel() for p in roi_params)
+
+    attn = torch.randn(1, 96, 12, 16, device=device)
+    attn_stats = torch.randn(1, 192, device=device)
+    llm = torch.randn(1, 2048, 12, 16, device=device)
+    vit = torch.randn(1, 1024, 24, 32, device=device)
+    rgb = torch.randn(1, 3, 384, 512, device=device)
+    spatial_feats = (
+        torch.randn(1, 96, 96, 128, device=device),
+        torch.randn(1, 192, 48, 64, device=device),
+        torch.randn(1, 384, 24, 32, device=device),
+    )
+    q = torch.randn(1, 2048, device=device)
+    with torch.no_grad():
+        out_r = head_r(attn, llm, vit, q, attn_stats=attn_stats, rgb=rgb, spatial_feats=spatial_feats)
+    gt = torch.tensor([[0.10, 0.20, 0.40, 0.60], [0.55, 0.45, 0.90, 0.88]], device=device)
+    j_boxes, j_scores = sample_jittered_gt_boxes(gt, num_per_gt=3)
+    assert j_boxes.shape[0] > 0
+
+    ref_out = head_r.refine_proposals(out_r, j_boxes, j_scores, query_emb=q, detach_stage1=True)
+    # Zero-init delta_head -> Step-0 refined boxes must match input proposals identically
+    max_diff = (ref_out["refined_boxes"] - j_boxes).abs().max().item()
+    assert max_diff < 1e-4, f"Expected zero-init exact parity, got max_diff={max_diff}"
+
+    roi_crit = RoIRefinerLoss()
+    rloss_pos = roi_crit(j_boxes, ref_out, gt)
+    rloss_pos["loss_roi"].backward()
+    has_grad = any(p.grad is not None and p.grad.abs().sum().item() > 0 for p in roi_params)
+    assert has_grad, "RoIBoxRefiner received zero gradient!"
+
+    with torch.no_grad():
+        rloss_neg = roi_crit(j_boxes, ref_out, torch.zeros((0, 4), device=device))
+        r_boxes, r_scores = head_r.decode_and_refine(out_r, query_emb=q, score_thresh=0.01)
+    print(
+        f"[OK] v6 RoIBoxRefiner | trainable={n_roi/1e6:.2f}M (stage1 frozen) | "
+        f"zero_init_diff={max_diff:.6f} | pos_roi_loss={rloss_pos['loss_roi'].item():.3f} "
+        f"(box={rloss_pos['loss_roi_box'].item():.3f}, iou={rloss_pos['loss_roi_iou'].item():.3f}) | "
+        f"neg_roi_loss={rloss_neg['loss_roi'].item():.3f} | decoded={r_boxes.shape[0]}"
+    )
 
     # Evaluator sanity check
     ev = GroundingEvaluator(eval_score_thresh=0.25)
