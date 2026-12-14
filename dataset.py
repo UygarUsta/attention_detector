@@ -5,11 +5,60 @@ from collections import defaultdict
 import json
 import os
 import random
+import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from PIL import Image
+from PIL import Image, ImageEnhance
 import torch
 from torch.utils.data import Dataset
+
+_DIRECTIONAL_QUERY_RE = re.compile(
+    r"\b(left|right|west|east|clockwise|counterclockwise)\b",
+    re.IGNORECASE,
+)
+
+
+def apply_grounding_augmentation(
+    image: Image.Image,
+    boxes: torch.Tensor,
+    query: str,
+    rng: random.Random,
+    hflip_prob: float = 0.5,
+    photometric_prob: float = 0.5,
+) -> Tuple[Image.Image, torch.Tensor]:
+    """Training-time augmentation for robust daytime + dark/night CCTV grounding (v7).
+
+    - Direction-safe horizontal flip (automatically skipped if query mentions left/right/east/west).
+    - Mild realistic photometric & dusk/night tone jitter (brightness 0.45-1.25, contrast 0.70-1.30,
+      saturation 0.70-1.30, and occasional gamma curve 0.65-1.65) preserving bright small parts like headlights.
+    """
+    img = image
+    out_boxes = boxes
+
+    # 1. Direction-safe horizontal flip
+    if hflip_prob > 0.0 and rng.random() < hflip_prob and not _DIRECTIONAL_QUERY_RE.search(query):
+        img = img.transpose(Image.FLIP_LEFT_RIGHT)
+        if out_boxes.numel() > 0:
+            out_boxes = out_boxes.clone()
+            x1 = out_boxes[:, 0].clone()
+            x2 = out_boxes[:, 2].clone()
+            out_boxes[:, 0] = (1.0 - x2).clamp(0.0, 1.0)
+            out_boxes[:, 2] = (1.0 - x1).clamp(0.0, 1.0)
+
+    # 2. Realistic lighting / dusk-night photometric jitter
+    if photometric_prob > 0.0 and rng.random() < photometric_prob:
+        b_fac = rng.uniform(0.45, 1.25)
+        c_fac = rng.uniform(0.70, 1.30)
+        s_fac = rng.uniform(0.70, 1.30)
+        img = ImageEnhance.Brightness(img).enhance(b_fac)
+        img = ImageEnhance.Contrast(img).enhance(c_fac)
+        img = ImageEnhance.Color(img).enhance(s_fac)
+        if rng.random() < 0.40:
+            gamma = rng.uniform(0.65, 1.65)
+            lut = [int(round(((i / 255.0) ** gamma) * 255.0)) for i in range(256)]
+            img = img.point(lut * 3)
+
+    return img, out_boxes
 
 
 class CocoGroundingDataset(Dataset):

@@ -1,15 +1,25 @@
 from __future__ import annotations
 
 import glob
+import random
+from PIL import Image
 import torch
 
-from dataset import CocoGroundingDataset, MixedGroundingDataset, RefCocoGroundingDataset
+from dataset import (
+    CocoGroundingDataset,
+    MixedGroundingDataset,
+    RefCocoGroundingDataset,
+    apply_grounding_augmentation,
+)
 from head import AttentionCenterNetHead
 from losses import (
     CenterNetGroundingLoss,
+    LtrbGroundingLoss,
     RoIRefinerLoss,
     build_centernet_targets,
+    build_ltrb_targets,
     decode_centernet,
+    decode_ltrb,
     sample_jittered_gt_boxes,
 )
 from metrics import GroundingEvaluator
@@ -127,6 +137,49 @@ def main() -> None:
         f"zero_init_diff={max_diff:.6f} | pos_roi_loss={rloss_pos['loss_roi'].item():.3f} "
         f"(box={rloss_pos['loss_roi_box'].item():.3f}, iou={rloss_pos['loss_roi_iou'].item():.3f}) | "
         f"neg_roi_loss={rloss_neg['loss_roi'].item():.3f} | decoded={r_boxes.shape[0]}"
+    )
+
+    # Verify v7 LTRB 4-edge head + Adaptive Interior targets (tiny 1x1 vs large interior) + 2-iter Cascade RoI + Aug
+    head_v7 = AttentionCenterNetHead(
+        attn_channels=96,
+        llm_dim=2048,
+        vit_dim=1024,
+        feature_mode="full",
+        use_stride8=True,
+        spatial_channels=(96, 192, 384),
+        box_mode="ltrb",
+        use_roi_refiner=True,
+        roi_iters=2,
+    ).to(device)
+    out_v7 = head_v7(attn, llm, vit, q, attn_stats=attn_stats, rgb=rgb, spatial_feats=spatial_feats)
+    assert out_v7["ltrb"].shape == (1, 4, 48, 64)
+    # Test tiny headlight (<2 cells -> strict 1x1) + large car (>10 cells -> adaptive multi-positive interior)
+    gt_v7 = torch.tensor([[0.05, 0.05, 0.07, 0.07], [0.40, 0.30, 0.90, 0.85]], device=device)
+    lt = build_ltrb_targets(gt_v7, grid_h=48, grid_w=64, device=device, interior_frac=0.50, max_radius=3)
+    # Tiny object gets 1 cell, large object gets (2*3+1)^2 = 49 cells -> total 50 cells
+    assert lt["gt_indices"].shape[0] == 50, f"Expected 1 + 49 = 50 interior cells, got {lt['gt_indices'].shape[0]}"
+    ltrb_crit = LtrbGroundingLoss(giou_weight=3.5, interior_frac=0.50, max_radius=3)
+    l_v7 = ltrb_crit(out_v7, gt_v7)
+    j7_b, j7_s = sample_jittered_gt_boxes(gt_v7, num_per_gt=3)
+    ref_v7 = head_v7.refine_proposals(out_v7, j7_b, j7_s, query_emb=q)
+    assert len(ref_v7["cascade_stages"]) == 2
+    assert (ref_v7["refined_boxes"] - j7_b).abs().max().item() < 1e-4
+    r7_loss = roi_crit(j7_b, ref_v7, gt_v7)
+    (l_v7["loss"] + r7_loss["loss_roi"]).backward()
+    with torch.no_grad():
+        v7_b, v7_s = head_v7.decode_and_refine(out_v7, query_emb=q, score_thresh=0.01)
+
+    # Verify direction-safe horizontal flip & photometric augmentation
+    dummy_img = Image.new("RGB", (64, 48), color=(120, 140, 160))
+    b_in = torch.tensor([[0.10, 0.20, 0.30, 0.50]])
+    _, b_dir = apply_grounding_augmentation(dummy_img, b_in, "car on the left", random.Random(0), hflip_prob=1.0, photometric_prob=0.0)
+    assert torch.allclose(b_dir, b_in), "Directional query must NOT be horizontally flipped!"
+    _, b_flip = apply_grounding_augmentation(dummy_img, b_in, "bright car headlight", random.Random(0), hflip_prob=1.0, photometric_prob=1.0)
+    assert torch.allclose(b_flip, torch.tensor([[0.70, 0.20, 0.90, 0.50]]), atol=1e-5), f"Expected flipped box, got {b_flip}"
+    print(
+        f"[OK] v7 LTRB + Cascade-2x RoI + Aug | params={sum(p.numel() for p in head_v7.parameters())/1e6:.2f}M | "
+        f"tiny(1)+large(49)={lt['gt_indices'].shape[0]} cells | ltrb_loss={l_v7['loss'].item():.3f} | "
+        f"cascade2_roi_loss={r7_loss['loss_roi'].item():.3f} | decoded={v7_b.shape[0]} | safe_flip=OK"
     )
 
     # Evaluator sanity check

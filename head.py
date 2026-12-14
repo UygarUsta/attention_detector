@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -205,9 +205,10 @@ class SpatialBackboneAdapter(nn.Module):
 class RoIBoxRefiner(nn.Module):
     """Lightweight Stage-2 RoIAlign (7x7) Box & IoU Refiner on stride-4 DINOv3 + FPN P3 features.
 
-    Crops a context-expanded (e.g. 1.25x) 7x7 RoI around each Stage-1 proposal so the network sees
-    directly across all 4 box edges and can snap off-center/loose proposals onto true object borders:
-      - Zero-initialized box delta head (dx1, dy1, dx2, dy2) -> Step-0 boxes match Stage-1 identically.
+    Supports single-pass (`roi_iters=1`, v6) or 2+ iteration Cascade refinement (`roi_iters=2`, v7):
+      - Pass 1 crops `context_scale` (1.25x) context for coarse off-center recovery (+-50% delta).
+      - Pass 2+ re-crops tighter (`1.12x`) border context for fine edge snapping (+-25% delta).
+      - Zero-initialized box delta heads -> Step-0 boxes match Stage-1 identically.
       - IoU-aware quality head -> calibrates final confidence to actual refined box tightness.
     """
 
@@ -220,12 +221,14 @@ class RoIBoxRefiner(nn.Module):
         roi_output_size: int = 7,
         context_scale: float = 1.25,
         score_alpha: float = 0.35,
+        roi_iters: int = 1,
     ) -> None:
         super().__init__()
         self.s4_dim = s4_dim
         self.roi_output_size = int(roi_output_size)
         self.context_scale = float(context_scale)
         self.score_alpha = float(score_alpha)
+        self.roi_iters = max(1, int(roi_iters))
 
         self.p3_proj = ConvGNAct(p3_dim, 96, kernel_size=1)
         fuse_in = 96 + 2  # p3_proj (96) + hm_prob (1) + attn_prior (1)
@@ -274,6 +277,19 @@ class RoIBoxRefiner(nn.Module):
         nn.init.zeros_(self.iou_head.weight)
         nn.init.zeros_(self.iou_head.bias)
 
+        # Extra lightweight cascade refinement heads for iterations >= 2 (zero-init, v6-compatible)
+        self.cascade_delta_heads = nn.ModuleList()
+        self.cascade_iou_heads = nn.ModuleList()
+        for _ in range(self.roi_iters - 1):
+            dh = nn.Linear(256, 4)
+            nn.init.zeros_(dh.weight)
+            nn.init.zeros_(dh.bias)
+            ih = nn.Linear(256, 1)
+            nn.init.zeros_(ih.weight)
+            nn.init.zeros_(ih.bias)
+            self.cascade_delta_heads.append(dh)
+            self.cascade_iou_heads.append(ih)
+
     def build_refine_map(
         self,
         p3_feat: torch.Tensor,
@@ -295,33 +311,15 @@ class RoIBoxRefiner(nn.Module):
             parts.insert(0, self.s4_proj(spatial_s4))
         return self.p2_fuse(torch.cat(parts, dim=1))
 
-    def forward(
+    def _refine_step(
         self,
         p2_map: torch.Tensor,
         boxes_xyxy_norm: torch.Tensor,
         stage1_scores: torch.Tensor,
-        query_emb: Optional[torch.Tensor] = None,
+        query_emb: Optional[torch.Tensor],
+        stage_idx: int,
     ) -> Dict[str, torch.Tensor]:
-        """Refine N proposals for a single image (B=1).
-
-        Args:
-            p2_map: (1, C, H4, W4) stride-4 fused feature map.
-            boxes_xyxy_norm: (N, 4) normalized [x1, y1, x2, y2] in [0, 1].
-            stage1_scores: (N,) Stage-1 confidence scores in [0, 1].
-            query_emb: optional (1, Q) text query embedding.
-        """
         n = boxes_xyxy_norm.shape[0]
-        if n == 0:
-            empty_b = boxes_xyxy_norm.new_zeros((0, 4))
-            empty_s = boxes_xyxy_norm.new_zeros((0,))
-            return {
-                "refined_boxes": empty_b,
-                "iou_logits": empty_s,
-                "iou_pred": empty_s,
-                "refined_scores": empty_s,
-                "deltas": empty_b,
-            }
-
         _, _, h4, w4 = p2_map.shape
         boxes = boxes_xyxy_norm.float().clamp(0.0, 1.0)
         x1, y1, x2, y2 = boxes.unbind(dim=-1)
@@ -330,9 +328,12 @@ class RoIBoxRefiner(nn.Module):
         cx = 0.5 * (x1 + x2)
         cy = 0.5 * (y1 + y2)
 
-        # Expand crop box by context_scale so RoI sees across all 4 boundaries
-        half_w = 0.5 * bw * self.context_scale
-        half_h = 0.5 * bh * self.context_scale
+        # Pass 0 uses wider context (1.25x) for coarse snap; Pass 1+ zooms tighter (1.12x) for fine edge snapping
+        ctx_scale = self.context_scale if stage_idx == 0 else min(self.context_scale, 1.12)
+        delta_scale = 0.5 if stage_idx == 0 else 0.25
+
+        half_w = 0.5 * bw * ctx_scale
+        half_h = 0.5 * bh * ctx_scale
         rx1 = (cx - half_w).clamp(0.0, 1.0) * float(w4)
         ry1 = (cy - half_h).clamp(0.0, 1.0) * float(h4)
         rx2 = (cx + half_w).clamp(0.0, 1.0) * float(w4)
@@ -362,14 +363,15 @@ class RoIBoxRefiner(nn.Module):
             gamma, beta = gb.chunk(2, dim=-1)
             vec = vec * (1.0 + gamma) + beta
 
-        # Bounded per-edge offset in (-0.5, +0.5) of box width/height
-        deltas = 0.5 * torch.tanh(self.delta_head(vec))  # (N, 4) -> (dx1, dy1, dx2, dy2)
+        d_head = self.delta_head if stage_idx == 0 else self.cascade_delta_heads[stage_idx - 1]
+        i_head = self.iou_head if stage_idx == 0 else self.cascade_iou_heads[stage_idx - 1]
+
+        deltas = delta_scale * torch.tanh(d_head(vec))  # (N, 4) -> (dx1, dy1, dx2, dy2)
         nx1 = (x1 + deltas[:, 0] * bw).clamp(0.0, 1.0)
         ny1 = (y1 + deltas[:, 1] * bh).clamp(0.0, 1.0)
         nx2 = (x2 + deltas[:, 2] * bw).clamp(0.0, 1.0)
         ny2 = (y2 + deltas[:, 3] * bh).clamp(0.0, 1.0)
 
-        # Guarantee valid non-inverted boxes
         fx1 = torch.minimum(nx1, nx2)
         fx2 = torch.maximum(nx1, nx2)
         fy1 = torch.minimum(ny1, ny2)
@@ -380,19 +382,53 @@ class RoIBoxRefiner(nn.Module):
         fy1 = torch.minimum(fy1, (fy2 - 1e-4).clamp(min=0.0))
         refined_boxes = torch.stack([fx1, fy1, fx2, fy2], dim=-1)
 
-        iou_logits = self.iou_head(vec).squeeze(-1)  # (N,)
+        iou_logits = i_head(vec).squeeze(-1)  # (N,)
         iou_pred = torch.sigmoid(iou_logits)
         s1 = stage1_scores.float().clamp(1e-6, 1.0)
         alpha = self.score_alpha
         refined_scores = (s1 ** (1.0 - alpha)) * (iou_pred.clamp(1e-6, 1.0) ** alpha)
 
         return {
+            "in_boxes": boxes,
             "refined_boxes": refined_boxes,
             "iou_logits": iou_logits,
             "iou_pred": iou_pred,
             "refined_scores": refined_scores,
             "deltas": deltas,
         }
+
+    def forward(
+        self,
+        p2_map: torch.Tensor,
+        boxes_xyxy_norm: torch.Tensor,
+        stage1_scores: torch.Tensor,
+        query_emb: Optional[torch.Tensor] = None,
+    ) -> Dict[str, Any]:
+        """Refine N proposals for a single image (B=1), optionally across multiple Cascade iterations."""
+        n = boxes_xyxy_norm.shape[0]
+        if n == 0:
+            empty_b = boxes_xyxy_norm.new_zeros((0, 4))
+            empty_s = boxes_xyxy_norm.new_zeros((0,))
+            return {
+                "refined_boxes": empty_b,
+                "iou_logits": empty_s,
+                "iou_pred": empty_s,
+                "refined_scores": empty_s,
+                "deltas": empty_b,
+                "cascade_stages": [],
+            }
+
+        stages: List[Dict[str, torch.Tensor]] = []
+        cur_boxes = boxes_xyxy_norm
+        for s_idx in range(self.roi_iters):
+            st = self._refine_step(p2_map, cur_boxes, stage1_scores, query_emb, stage_idx=s_idx)
+            stages.append(st)
+            # Detach box coordinates between cascade iterations during training for clean per-stage stability
+            cur_boxes = st["refined_boxes"].detach() if self.training else st["refined_boxes"]
+
+        final = dict(stages[-1])
+        final["cascade_stages"] = stages
+        return final
 
 
 class AttentionCenterNetHead(nn.Module):
@@ -421,15 +457,19 @@ class AttentionCenterNetHead(nn.Module):
         use_rgb_stem: bool = True,
         use_presence_gate: bool = True,
         spatial_channels: Optional[Tuple[int, int, int]] = None,
+        box_mode: str = "centernet",
         off_mode: str = "sigmoid",
         use_roi_refiner: bool = False,
         roi_output_size: int = 7,
         roi_context_scale: float = 1.25,
         roi_score_alpha: float = 0.35,
+        roi_iters: int = 1,
     ) -> None:
         super().__init__()
         if feature_mode not in {"full", "attn_plus_vit", "attn_only"}:
             raise ValueError(f"Unknown feature_mode: {feature_mode}")
+        if box_mode not in {"centernet", "ltrb"}:
+            raise ValueError(f"Unknown box_mode: {box_mode}")
         if off_mode not in {"sigmoid", "wide"}:
             raise ValueError(f"Unknown off_mode: {off_mode}")
 
@@ -438,8 +478,10 @@ class AttentionCenterNetHead(nn.Module):
         self.use_rgb_stem = bool(use_rgb_stem and use_stride8 and feature_mode != "attn_only")
         self.use_presence_gate = bool(use_presence_gate)
         self.spatial_channels = tuple(spatial_channels) if spatial_channels is not None else None
+        self.box_mode = box_mode
         self.off_mode = off_mode
         self.use_roi_refiner = bool(use_roi_refiner)
+        self.roi_iters = max(1, int(roi_iters))
 
         # 1. Attention selector & spatial encoder (stride 32)
         self.attn_selector = AttentionChannelSelector(attn_channels, attn_proj_dim)
@@ -497,25 +539,36 @@ class AttentionCenterNetHead(nn.Module):
         else:
             self.presence_gate = None
 
-        # 6. CenterNet prediction branches
+        # 6. Dense Stage-1 prediction branches
         self.hm_head = nn.Sequential(
             ConvGNAct(out_dim, out_dim // 2, kernel_size=3),
             nn.Conv2d(out_dim // 2, 1, kernel_size=1),
         )
         nn.init.constant_(self.hm_head[-1].bias, -2.19)
 
-        self.wh_head = nn.Sequential(
-            ConvGNAct(out_dim, out_dim // 2, kernel_size=3),
-            nn.Conv2d(out_dim // 2, 2, kernel_size=1),
-        )
-        nn.init.constant_(self.wh_head[-1].bias, -1.5)
+        if self.box_mode == "ltrb":
+            # Independent 4-edge distance head (l, t, r, b) from any interior pixel (FCOS/YOLOv8 style, v7)
+            self.ltrb_head: Optional[nn.Sequential] = nn.Sequential(
+                ConvGNAct(out_dim, out_dim // 2, kernel_size=3),
+                nn.Conv2d(out_dim // 2, 4, kernel_size=1),
+            )
+            nn.init.constant_(self.ltrb_head[-1].bias, -2.0)
+            self.wh_head: Optional[nn.Sequential] = None
+            self.off_head: Optional[nn.Sequential] = None
+        else:
+            self.ltrb_head = None
+            self.wh_head = nn.Sequential(
+                ConvGNAct(out_dim, out_dim // 2, kernel_size=3),
+                nn.Conv2d(out_dim // 2, 2, kernel_size=1),
+            )
+            nn.init.constant_(self.wh_head[-1].bias, -1.5)
 
-        self.off_head = nn.Sequential(
-            ConvGNAct(out_dim, out_dim // 2, kernel_size=3),
-            nn.Conv2d(out_dim // 2, 2, kernel_size=1),
-        )
+            self.off_head = nn.Sequential(
+                ConvGNAct(out_dim, out_dim // 2, kernel_size=3),
+                nn.Conv2d(out_dim // 2, 2, kernel_size=1),
+            )
 
-        # 7. Optional Stage-2 RoIAlign (7x7) Box & IoU Refiner (v6)
+        # 7. Optional Stage-2 RoIAlign (7x7) Box & IoU Refiner (v6-v7, supports Cascade roi_iters >= 2)
         if self.use_roi_refiner:
             s4_dim = self.spatial_channels[0] if self.spatial_channels is not None else None
             self.roi_refiner: Optional[RoIBoxRefiner] = RoIBoxRefiner(
@@ -526,6 +579,7 @@ class AttentionCenterNetHead(nn.Module):
                 roi_output_size=roi_output_size,
                 context_scale=roi_context_scale,
                 score_alpha=roi_score_alpha,
+                roi_iters=self.roi_iters,
             )
         else:
             self.roi_refiner = None
@@ -584,6 +638,34 @@ class AttentionCenterNetHead(nn.Module):
         )
 
     @torch.no_grad()
+    def decode_stage1(
+        self,
+        preds: Dict[str, torch.Tensor],
+        score_thresh: float = 0.25,
+        top_k: int = 100,
+        nms_iou_thresh: float = 0.65,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Decode Stage-1 predictions for either CenterNet (wh+off) or FCOS-style (ltrb) heads."""
+        from losses import decode_centernet, decode_ltrb
+
+        if "ltrb" in preds:
+            return decode_ltrb(
+                preds["hm_logits"],
+                preds["ltrb"],
+                score_thresh=score_thresh,
+                top_k=top_k,
+                nms_iou_thresh=nms_iou_thresh,
+            )
+        return decode_centernet(
+            preds["hm_logits"],
+            preds["wh"],
+            preds["off"],
+            score_thresh=score_thresh,
+            top_k=top_k,
+            nms_iou_thresh=nms_iou_thresh,
+        )
+
+    @torch.no_grad()
     def decode_and_refine(
         self,
         preds: Dict[str, torch.Tensor],
@@ -593,14 +675,10 @@ class AttentionCenterNetHead(nn.Module):
         nms_iou_thresh: float = 0.65,
         roi_top_k: int = 48,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Decode Stage-1 CenterNet peaks and (if enabled) refine with Stage-2 RoIAlign + IoU rescoring."""
-        from losses import decode_centernet
-
+        """Decode Stage-1 peaks (CenterNet or LTRB) and optionally refine with Stage-2 Cascade RoIAlign."""
         if self.roi_refiner is None:
-            return decode_centernet(
-                preds["hm_logits"],
-                preds["wh"],
-                preds["off"],
+            return self.decode_stage1(
+                preds,
                 score_thresh=score_thresh,
                 top_k=top_k,
                 nms_iou_thresh=nms_iou_thresh,
@@ -608,10 +686,8 @@ class AttentionCenterNetHead(nn.Module):
 
         # Stage 1: propose candidate boxes with loose pre-NMS threshold so close peaks compete after refinement
         pre_thresh = min(0.05, score_thresh)
-        prop_boxes, prop_scores = decode_centernet(
-            preds["hm_logits"],
-            preds["wh"],
-            preds["off"],
+        prop_boxes, prop_scores = self.decode_stage1(
+            preds,
             score_thresh=pre_thresh,
             top_k=max(roi_top_k, top_k),
             nms_iou_thresh=0.85,
@@ -703,20 +779,25 @@ class AttentionCenterNetHead(nn.Module):
             # Log-odds presence suppression: ~0 when present, strongly negative when absent
             hm_logits = hm_logits + F.logsigmoid(presence_logit)[:, :, None, None]
 
-        wh = torch.sigmoid(self.wh_head(feat))
-        off_raw = self.off_head(feat)
-        if self.off_mode == "wide":
-            # (-1, 2) range lets 3x3 neighbor cells point directly to the exact GT center
-            off = 3.0 * torch.sigmoid(off_raw) - 1.0
-        else:
-            off = torch.sigmoid(off_raw)
-
         out: Dict[str, torch.Tensor] = {
             "hm_logits": hm_logits,
-            "wh": wh,
-            "off": off,
             "attn_prior": prior_up,
         }
+        if self.box_mode == "ltrb":
+            assert self.ltrb_head is not None
+            out["ltrb"] = torch.sigmoid(self.ltrb_head(feat))
+        else:
+            assert self.wh_head is not None and self.off_head is not None
+            wh = torch.sigmoid(self.wh_head(feat))
+            off_raw = self.off_head(feat)
+            if self.off_mode == "wide":
+                # (-1, 2) range lets 3x3 neighbor cells point directly to the exact GT center
+                off = 3.0 * torch.sigmoid(off_raw) - 1.0
+            else:
+                off = torch.sigmoid(off_raw)
+            out["wh"] = wh
+            out["off"] = off
+
         if presence_logit is not None:
             out["presence_logit"] = presence_logit
         if self.roi_refiner is not None:

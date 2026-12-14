@@ -21,6 +21,11 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
    - Dense CenterNet outputs (`hm_logits`, normalized `wh`, sub-grid `off`) trained with **Penalty-Reduced Focal Loss + L1 + GIoU + Presence BCE Loss**.
    - **`v5` Box Tightening & Referring Grounding:** Supports `3×3` multi-positive center-neighborhood box regression (`--box-radius 1`) paired with widened offsets (`--off-mode wide`, `(-1, 2)` range), `--prompt-diversity`, leak-free **COCO + RefCOCO/RefCOCO+/RefCOCOg** mixed training (`MixedGroundingDataset`), and atomic mid-epoch checkpointing (`--save-every`) with deterministic `--resume` + graceful `SIGTERM` pause.
    - **`v6` Stage-2 `RoIAlign (7×7)` Box & IoU Refiner:** Lightweight (`1.29M` params) Stage-2 refiner fusing DINOv3 **stride-4** edges + FPN `P3` + `hm_prob` + `attn_prior` into a stride-4 map, cropping `1.25×` context-expanded `7×7` RoIs around Stage-1 proposals to predict zero-initialized per-edge deltas `(dx1, dy1, dx2, dy2)` and IoU-calibrated confidence scores (`s1^0.65 * iou_pred^0.35`). Supports fast `--freeze-stage1` Phase-1 training (`~4.4 img/s`, `4.79 GB` VRAM).
+   - **`v7` FCOS-Style 4-Edge `(l, t, r, b)` + Adaptive Interior + 2× Cascade `RoIAlign` + Night/Flip Augmentation:**
+     - Replaces symmetric `(wh, off)` with independent 4-edge distance regression (`--box-mode ltrb`) so off-center heatmap peaks never cause symmetric overshoot.
+     - **Adaptive Interior Multi-Positive Supervision** (`--interior-box-frac 0.50 --interior-max-radius 3`): tiny objects/sub-parts (`<2` grid cells, e.g. headlights/logos) stay strict `1×1`, while large objects get up to `7×7` center-weighted interior supervision with smallest-area assignment for nested targets.
+     - **2-Iteration Cascade `RoIBoxRefiner`** (`--roi-iters 2`): Pass 1 (`1.25×` context, `±50%` delta, `IoU ≥ 0.35`) snaps coarse offsets; Pass 2 (`1.12×` tight border context, `±25%` delta, `IoU ≥ 0.55`) snaps exact boundaries (`+1.3K` params, `~0 ms` measurable overhead).
+     - **Realistic Night/Photometric + Direction-Safe Horizontal Flip Augmentation** (`--augment`): `50%` brightness/contrast/color/gamma jitter (`brightness 0.45–1.25`, `gamma 0.65–1.65`) for dark/CCTV robustness + `50%` horizontal flip automatically skipped on directional queries (`left/right/east/west`).
    - Optional lightweight **LoRA** (`LoRALinear`, `r=16`, `alpha=32`, `0.72M` params) on `q_proj, k_proj, v_proj` of `L7, L11, L15, L19` so CenterNet + GIoU gradients directly sharpen prefill attention peaks while keeping Vision Encoder + `L0–L6` frozen.
    - Supports 3 ablation modes (`--feature-mode`): `full`, `attn_plus_vit`, `attn_only`.
 
@@ -36,18 +41,20 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
 | `v3` (`+10k +LoRA`) | `512–768px` | `10k × 3 ep` | `L7/11/15/19` LoRA (`0.72M`) | `0.2953` | `0.0660` | `0.1125` | `0.470` | `0.361` | **`0.062`** | `6.43 GB` |
 | `v4` (`+DINOv3 s4/8/16 +36k`) | `512–768px` | `6k × 6 ep` *(36k fresh)* | `L7/11/15/19` LoRA + frozen DINOv3 | `0.4270` | `0.1183` | `0.1755` | `0.507` | `0.489` | `0.094` | `6.54 GB` |
 | `v5` (`+RefCOCO/+/g +3×3`) | `512–768px` | `6k × 6 ep` *(55% COCO + 45% RefCOCO)* | `L7/11/15/19` LoRA + frozen DINOv3 | `0.4532` | `0.1629` | `0.2051` | `0.513` | `0.502` | `0.094` | `6.57 GB` |
-| **`v6` (`+Stage-2 RoIAlign s4`, P1)** | `512–768px` | `6k × 2 ep` *(Stage-1 frozen, 1.29M)* | Frozen `v5` + `RoIBoxRefiner` | **`0.4827`** | **`0.1914`** | **`0.2358`** | **`0.521`** | **`0.538`** | **`0.062`** | `4.79 GB` |
+| `v6` (`+Stage-2 RoIAlign s4`, P1) | `512–768px` | `6k × 2 ep` *(Stage-1 frozen, 1.29M)* | Frozen `v5` + `RoIBoxRefiner` | `0.4827` | `0.1914` | `0.2358` | `0.521` | **`0.538`** | **`0.062`** | `4.79 GB` |
+| **`v7` (`+LTRB +Cascade-2× +Aug`)** | `512–768px` | `6k × 4 ep` *(55% COCO + 45% RefCOCO)* | `L7/11/15/19` LoRA + DINOv3 + Cascade RoI | **`0.4958`** | **`0.2658`** | **`0.2695`** | **`0.553`** | `0.535` | `0.094` | `6.70 GB` |
 
 ### Leak-Free RefCOCO / RefCOCO+ / RefCOCOg Val (300 Referring Expression Pairs)
 
 | Run | AP50 | AP75 | mAP50:95 | Prec@50 | Rec@50 | Neg-FP |
 |---|---:|---:|---:|---:|---:|---:|
 | `v4` *(zero-shot COCO only)* | `0.5062` | `0.2322` | `0.2578` | `0.546` | `0.492` | **`0.065`** |
-| **`v5` (`+RefCOCO/+/g +3×3`)** | **`0.8552`** | **`0.6840`** | **`0.5787`** | **`0.814`** | `0.841` | `0.100` |
+| `v5` (`+RefCOCO/+/g +3×3`) | `0.8552` | `0.6840` | `0.5787` | **`0.814`** | `0.841` | `0.100` |
 | `v6` (`+Stage-2 RoIAlign s4`, P1) | `0.8544` | `0.6795` | `0.5723` | `0.795` | **`0.878`** | `0.100` |
+| **`v7` (`+LTRB +Cascade-2× +Aug`)** | **`0.8553`** | **`0.7213`** | **`0.6293`** | `0.795` | **`0.878`** | `0.133` |
 
-- **Zero-Shot Open-Vocabulary Generalization (`v3`–`v6`):**
-  Cleanly localizes unseen categories and brand/OCR queries such as `"helmet"`, `"safety vest"`, `"license plate"`, `"petrol ofisi logo"`, `"renault logo"`, `"pump nozzle"`, and `"cocomini text"` while suppressing absent zero-shot queries (`"beach ball"` on construction scene → `presence_prob = 0.002`, `0` detections). Adding the `1.29M`-param Stage-2 `RoIBoxRefiner` in `v6` Phase-1 (53 min, frozen Stage-1) further boosted multi-object COCO `AP50` to **`0.4827`** (+6.5%), `AP75` to **`0.1914`** (**+17.5%** over `v5`, **+61.8%** over `v4`), `mAP50:95` to **`0.2358`** (+15.0%), and cut `negFP` by **-33%** (`0.094 → 0.062`) with negligible latency overhead.
+- **Zero-Shot Open-Vocabulary & UI/Night Generalization (`v3`–`v7`):**
+  Cleanly localizes unseen categories, complex referring expressions, brand/UI elements, and dark night CCTV scenes (`"helmet"`, `"safety vest"`, `"license plate"`, `"petrol ofisi logo"`, `"renault logo"`, `"pump nozzle"`, `"cocomini text"`, `"google logo"`, `"search bar"`, `"person who is standing"`) while suppressing absent zero-shot queries (`"beach ball"` on construction scene → `presence_prob = 0.002`, `0` detections). In **`v7`**, switching Stage-1 to independent 4-edge `(l, t, r, b)` + adaptive interior + 2-iteration Cascade `RoIAlign` + night/flip augmentation jumped COCO `AP75` by **+38.9%** over `v6` (`0.1914 → 0.2658`, **2.25×** over `v4`), COCO `mAP50:95` to **`0.2695`** (+14.3%), RefCOCO `AP75` to **`0.7213`**, and RefCOCO `mAP50:95` to **`0.6293`** (+10.0%) with zero latency penalty (`66.6s` vs `68.6s` for 300 val images).
 
 ---
 
@@ -55,9 +62,9 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
 
 - `config.py` — Dataclass configs (`ModelConfig`, `DataConfig`, `TrainConfig`)
 - `backbone.py` — `Qwen35BackboneExtractor` + `LoRALinear` + attention/ViT hooks
-- `head.py` — `AttentionCenterNetHead`, `RGBStride8Stem`, `PresenceGate`, `AttentionChannelSelector`
-- `losses.py` — Adaptive Gaussian heatmap targets, Focal + L1 + GIoU + Presence BCE loss, `decode_centernet`
-- `dataset.py` — Multi-object COCO + leak-free RefCOCO/RefCOCO+/RefCOCOg (`MixedGroundingDataset`) with negative-query sampling & `--holdout-categories`
+- `head.py` — `AttentionCenterNetHead` (`centernet` & `ltrb` modes), `RoIBoxRefiner` (single-pass & 2× Cascade), `SpatialBackboneAdapter`, `RGBStride8Stem`, `PresenceGate`, `AttentionChannelSelector`
+- `losses.py` — Adaptive Gaussian heatmap, CenterNet `(wh, off)` & FCOS-style `(l, t, r, b)` adaptive interior targets/losses, `RoIRefinerLoss` (Cascade), `decode_centernet`, `decode_ltrb`
+- `dataset.py` — Multi-object COCO + leak-free RefCOCO/RefCOCO+/RefCOCOg (`MixedGroundingDataset`), negative-query sampling, `--holdout-categories`, and `apply_grounding_augmentation` (night/photometric jitter + direction-safe horizontal flip)
 - `metrics.py` — `AP50`, `AP75`, `mAP50:95`, `Prec@50 / Rec@50`, `neg_fp_rate`
 - `viz.py` — 3-panel prediction visualizations & 2×2 training curve dashboard (dual COCO + RefCOCO curves)
 - `train.py` — Training & evaluation loop with atomic mid-epoch checkpointing (`--save-every`), deterministic `--resume`, and graceful `SIGTERM` pause
@@ -69,71 +76,139 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
 
 ## Quickstart
 
-### 1. Component Unit Test
+### 1. Environment & Data Setup
+Install dependencies (tested on Ubuntu/WSL2, Python 3.10, PyTorch 2.x CUDA, `transformers >= 5.x`, `timm >= 1.0`, `torchvision`, `pyarrow`, `fastapi`, `uvicorn`):
+```bash
+pip install -r requirements.txt
+export HF_HOME=/path/to/huggingface_cache  # stores Qwen/Qwen3.5-2B (~4.5 GB) & DINOv3 (~115 MB)
+```
+
+Expected datasets:
+- **COCO** (`instances_train2017.json` or `coco_instances_minitrain2017.json`, `instances_val2017.json`, plus train/val images) passed via `--train-json`, `--train-img-dir`, `--val-json`, `--val-img-dir`.
+- **RefCOCO / RefCOCO+ / RefCOCOg annotations** (optional, ~105 MB total — reuses COCO train images with zero extra image download; all RefCOCO val `image_id`s are automatically excluded from both COCO and RefCOCO training pools for leak-free evaluation):
+  ```bash
+  python -c "
+  from huggingface_hub import snapshot_download
+  for name in ('refcoco', 'refcocoplus', 'refcocog'):
+      snapshot_download(f'jxu124/{name}', repo_type='dataset',
+                        allow_patterns=['data/train-*.parquet', 'data/validation-*.parquet'],
+                        local_dir=f'./data/refcoco_annotations/{name}')
+  "
+  ```
+
+### 2. Component Unit Test
 ```bash
 python test_components.py
 ```
 
-### 2. Training (Frozen Baseline or LoRA)
-Frozen head-only baseline:
+### 3. Reproducing Training (Exact Commands Used)
+
+#### Option A: Direct From-Scratch `v7` Training (Recommended for New Users)
+If you want to train the best **`v7`** architecture (`ltrb` + adaptive interior + 2× Cascade `RoIAlign` + DINOv3 + LoRA + COCO/RefCOCO mix + night/flip augmentation) in a single run without stepping through `v2–v6`:
 ```bash
-python train.py \
+python -u train.py \
+  --train-json /path/to/coco_instances_minitrain2017.json \
+  --train-img-dir /path/to/coco/train2017 \
+  --val-json /path/to/coco_instances_val2017.json \
+  --val-img-dir /path/to/coco/val2017 \
   --feature-mode full \
+  --spatial-backbone convnext_tiny.dinov3_lvd1689m \
+  --use-lora --lora-layers 7 11 15 19 --lora-rank 16 --lora-alpha 32 --lora-dropout 0.05 \
+  --box-mode ltrb --interior-box-frac 0.50 --interior-max-radius 3 --giou-weight 3.5 \
+  --use-roi-refiner --roi-iters 2 --roi-context-scale 1.25 --roi-score-alpha 0.35 --roi-top-k 48 \
+  --roi-loss-weight 1.0 --roi-jitter-per-gt 3 \
+  --augment --prompt-diversity \
   --min-pixels 262144 --max-pixels 589824 \
   --neg-query-prob 0.25 --neg-loss-norm 4.0 \
-  --epochs 5 --max-train-samples 2000 --max-val-samples 300 \
-  --output-dir runs/qwen35_centernet_v2
+  --refcoco-train \
+    ./data/refcoco_annotations/refcoco/data/train-*.parquet \
+    ./data/refcoco_annotations/refcocoplus/data/train-*.parquet \
+    ./data/refcoco_annotations/refcocog/data/train-*.parquet \
+  --refcoco-val \
+    ./data/refcoco_annotations/refcoco/data/validation-*.parquet \
+    ./data/refcoco_annotations/refcocoplus/data/validation-*.parquet \
+    ./data/refcoco_annotations/refcocog/data/validation-*.parquet \
+  --refcoco-mix-prob 0.45 --max-refcoco-val 300 \
+  --max-train-samples 6000 --resample-each-epoch --max-val-samples 300 \
+  --epochs 12 --grad-accum 4 --warmup-steps 100 \
+  --lr 2.5e-4 --lora-lr 5e-5 --save-every 1000 \
+  --log-every 50 --vis-samples 6 --seed 42 \
+  --output-dir runs/qwen35_centernet_v7_scratch
 ```
+*(You can pause at any time with `Ctrl+C`/`SIGTERM` and resume from the exact step by adding `--resume runs/qwen35_centernet_v7_scratch/last.pt`.)*
 
-Stage 2 (`10k` pairs + LoRA on `L7, L11, L15, L19`):
+---
+
+#### Option B: Exact Progressive Stage-by-Stage Curriculum (`v2` → `v7`, Used for Reported Benchmarks)
+
+**Stage 1 (`v2` — Frozen backbone + RGBStride8Stem + PresenceGate):**
 ```bash
 python -u train.py \
   --feature-mode full \
-  --use-lora --lora-layers 7 11 15 19 --lora-rank 16 --lora-alpha 32 \
-  --init-head runs/qwen35_centernet_v2/best.pt \
+  --min-pixels 262144 --max-pixels 589824 \
+  --neg-query-prob 0.25 --neg-loss-norm 4.0 \
+  --max-train-samples 2000 --max-val-samples 300 \
+  --epochs 5 --grad-accum 8 --warmup-steps 50 \
+  --lr 3e-4 --log-every 25 --vis-samples 6 --seed 42 \
+  --output-dir runs/qwen35_centernet_v2_highres_pres
+```
+
+**Stage 2 (`v3` — `10k` pairs + LoRA `r=16` on `L7, L11, L15, L19`):**
+```bash
+python -u train.py \
+  --feature-mode full \
+  --use-lora --lora-layers 7 11 15 19 --lora-rank 16 --lora-alpha 32 --lora-dropout 0.05 \
+  --init-head runs/qwen35_centernet_v2_highres_pres/best.pt \
   --min-pixels 262144 --max-pixels 589824 \
   --neg-query-prob 0.25 --neg-loss-norm 4.0 \
   --max-train-samples 10000 --max-val-samples 300 \
-  --epochs 3 --grad-accum 4 --lr 3e-4 --lora-lr 1e-4 \
+  --epochs 3 --grad-accum 4 --warmup-steps 100 \
+  --lr 3e-4 --lora-lr 1e-4 --log-every 50 --vis-samples 6 --seed 42 \
   --output-dir runs/qwen35_centernet_v3_lora_10k
 ```
 
-Stage 3 (`v4`: DINOv3 ConvNeXt-Tiny stride-4/8/16 + `v3` warm-start + 36k fresh COCO pairs + `giou_weight=3.0`):
+**Stage 3 (`v4` — Frozen DINOv3 ConvNeXt-Tiny stride-4/8/16 + `36k` fresh COCO pairs + `giou_weight=3.0`):**
 ```bash
 python -u train.py \
   --feature-mode full \
   --spatial-backbone convnext_tiny.dinov3_lvd1689m \
-  --use-lora --lora-layers 7 11 15 19 --lora-rank 16 --lora-alpha 32 \
+  --use-lora --lora-layers 7 11 15 19 --lora-rank 16 --lora-alpha 32 --lora-dropout 0.05 \
   --init-head runs/qwen35_centernet_v3_lora_10k/best.pt --init-lora \
   --min-pixels 262144 --max-pixels 589824 \
   --neg-query-prob 0.25 --neg-loss-norm 4.0 --giou-weight 3.0 \
   --max-train-samples 6000 --resample-each-epoch --max-val-samples 300 \
-  --epochs 6 --grad-accum 4 --lr 2e-4 --lora-lr 5e-5 \
+  --epochs 6 --grad-accum 4 --warmup-steps 100 \
+  --lr 2e-4 --lora-lr 5e-5 --log-every 50 --vis-samples 6 --seed 42 \
   --output-dir runs/qwen35_centernet_v4_dinov3_36k
 ```
 
-Stage 4 (`v5`: COCO + RefCOCO/+/g mix + `3×3` multi-positive box regression + `--off-mode wide` + `--prompt-diversity` + mid-epoch `--save-every` / `--resume`):
+**Stage 4 (`v5` — 55% COCO + 45% RefCOCO/+/g + `3×3` multi-positive + `--off-mode wide` + `--prompt-diversity`):**
 ```bash
 python -u train.py \
   --feature-mode full \
   --spatial-backbone convnext_tiny.dinov3_lvd1689m \
-  --use-lora --lora-layers 7 11 15 19 --lora-rank 16 --lora-alpha 32 \
+  --use-lora --lora-layers 7 11 15 19 --lora-rank 16 --lora-alpha 32 --lora-dropout 0.05 \
   --init-head runs/qwen35_centernet_v4_dinov3_36k/best.pt --init-lora \
   --off-mode wide --box-radius 1 --giou-weight 3.5 --prompt-diversity \
   --min-pixels 262144 --max-pixels 589824 \
   --neg-query-prob 0.25 --neg-loss-norm 4.0 \
-  --refcoco-train /path/to/refcoco_train.parquet /path/to/refcocoplus_train.parquet /path/to/refcocog_train.parquet \
-  --refcoco-val /path/to/refcoco_val.parquet /path/to/refcocoplus_val.parquet /path/to/refcocog_val.parquet \
+  --refcoco-train \
+    ./data/refcoco_annotations/refcoco/data/train-*.parquet \
+    ./data/refcoco_annotations/refcocoplus/data/train-*.parquet \
+    ./data/refcoco_annotations/refcocog/data/train-*.parquet \
+  --refcoco-val \
+    ./data/refcoco_annotations/refcoco/data/validation-*.parquet \
+    ./data/refcoco_annotations/refcocoplus/data/validation-*.parquet \
+    ./data/refcoco_annotations/refcocog/data/validation-*.parquet \
   --refcoco-mix-prob 0.45 --max-refcoco-val 300 \
   --max-train-samples 6000 --resample-each-epoch --max-val-samples 300 \
   --epochs 6 --grad-accum 4 --warmup-steps 100 \
   --lr 1.5e-4 --lora-lr 4e-5 --save-every 1000 \
+  --log-every 50 --vis-samples 6 --seed 42 \
   --output-dir runs/qwen35_centernet_v5_refcoco_3x3
-# Resume seamlessly after pause/stop by replacing --init-head --init-lora with:
-#   --resume runs/qwen35_centernet_v5_refcoco_3x3/last.pt
 ```
 
-Stage 5 (`v6` Phase-1: Stage-2 `RoIBoxRefiner` on DINOv3 stride-4 with Stage-1 frozen, ~4.4 img/s):
+**Stage 5 (`v6` Phase-1 — Stage-2 `RoIBoxRefiner` on DINOv3 stride-4 with Stage-1 frozen, ~4.4 img/s, 53 min):**
 ```bash
 python -u train.py \
   --feature-mode full \
@@ -141,28 +216,66 @@ python -u train.py \
   --use-lora --lora-layers 7 11 15 19 --lora-rank 16 --lora-alpha 32 --lora-dropout 0.0 \
   --init-head runs/qwen35_centernet_v5_refcoco_3x3/best.pt --init-lora \
   --off-mode wide --box-radius 1 --use-roi-refiner --freeze-stage1 \
-  --roi-context-scale 1.25 --roi-score-alpha 0.35 --roi-jitter-per-gt 3 --prompt-diversity \
-  --min-pixels 262144 --max-pixels 589824 --neg-query-prob 0.20 \
-  --refcoco-train /path/to/refcoco_train.parquet /path/to/refcocoplus_train.parquet /path/to/refcocog_train.parquet \
-  --refcoco-val /path/to/refcoco_val.parquet /path/to/refcocoplus_val.parquet /path/to/refcocog_val.parquet \
+  --roi-context-scale 1.25 --roi-score-alpha 0.35 --roi-top-k 48 \
+  --roi-jitter-per-gt 3 --prompt-diversity \
+  --min-pixels 262144 --max-pixels 589824 \
+  --neg-query-prob 0.20 --neg-loss-norm 4.0 \
+  --refcoco-train \
+    ./data/refcoco_annotations/refcoco/data/train-*.parquet \
+    ./data/refcoco_annotations/refcocoplus/data/train-*.parquet \
+    ./data/refcoco_annotations/refcocog/data/train-*.parquet \
+  --refcoco-val \
+    ./data/refcoco_annotations/refcoco/data/validation-*.parquet \
+    ./data/refcoco_annotations/refcocoplus/data/validation-*.parquet \
+    ./data/refcoco_annotations/refcocog/data/validation-*.parquet \
   --refcoco-mix-prob 0.45 --max-refcoco-val 300 \
   --max-train-samples 6000 --resample-each-epoch --max-val-samples 300 \
-  --epochs 2 --grad-accum 4 --warmup-steps 100 --lr 5e-4 --save-every 1000 \
+  --epochs 2 --grad-accum 4 --warmup-steps 100 \
+  --lr 5e-4 --save-every 1000 --log-every 50 --vis-samples 6 --seed 42 \
   --output-dir runs/qwen35_centernet_v6_roi_p1
 ```
 
-### 3. CLI Inference
+**Stage 6 (`v7` — FCOS-style `--box-mode ltrb` + Adaptive Interior + 2× Cascade `RoIAlign` + Night/Flip `--augment`):**
+```bash
+python -u train.py \
+  --feature-mode full \
+  --spatial-backbone convnext_tiny.dinov3_lvd1689m \
+  --use-lora --lora-layers 7 11 15 19 --lora-rank 16 --lora-alpha 32 --lora-dropout 0.05 \
+  --init-head runs/qwen35_centernet_v6_roi_p1/best.pt --init-lora \
+  --box-mode ltrb --interior-box-frac 0.50 --interior-max-radius 3 --giou-weight 3.5 \
+  --use-roi-refiner --roi-iters 2 --roi-context-scale 1.25 --roi-score-alpha 0.35 --roi-top-k 48 \
+  --roi-loss-weight 1.0 --roi-jitter-per-gt 3 \
+  --augment --prompt-diversity \
+  --min-pixels 262144 --max-pixels 589824 \
+  --neg-query-prob 0.25 --neg-loss-norm 4.0 \
+  --refcoco-train \
+    ./data/refcoco_annotations/refcoco/data/train-*.parquet \
+    ./data/refcoco_annotations/refcocoplus/data/train-*.parquet \
+    ./data/refcoco_annotations/refcocog/data/train-*.parquet \
+  --refcoco-val \
+    ./data/refcoco_annotations/refcoco/data/validation-*.parquet \
+    ./data/refcoco_annotations/refcocoplus/data/validation-*.parquet \
+    ./data/refcoco_annotations/refcocog/data/validation-*.parquet \
+  --refcoco-mix-prob 0.45 --max-refcoco-val 300 \
+  --max-train-samples 6000 --resample-each-epoch --max-val-samples 300 \
+  --epochs 4 --grad-accum 4 --warmup-steps 100 \
+  --lr 2e-4 --lora-lr 4e-5 --save-every 1000 \
+  --log-every 50 --vis-samples 6 --seed 42 \
+  --output-dir runs/qwen35_centernet_v7_ltrb_cascade
+```
+
+### 4. CLI Inference
 ```bash
 python infer.py \
-  --checkpoint runs/qwen35_centernet_v3_lora_10k/best.pt \
+  --checkpoint runs/qwen35_centernet_v7_ltrb_cascade/best.pt \
   --image path/to/image.jpg \
-  --query "helmet" \
+  --query "person who is standing" \
   --score-thresh 0.25 \
   --out pred_vis.png
 ```
 
-### 4. Interactive Web UI
+### 5. Interactive Web UI
 ```bash
-uvicorn app:app --host 0.0.0.0 --port 7860
+python -m uvicorn app:app --host 0.0.0.0 --port 7860
 # Open http://localhost:7860 in your browser
 ```

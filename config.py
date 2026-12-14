@@ -26,16 +26,21 @@ class ModelConfig:
     spatial_backbone: Optional[str] = None
     # Use global presence gate (query_emb + pre-zscore attn stats + pooled P5) to suppress empty queries
     use_presence_gate: bool = True
-    # Offset activation mode:
+    # Box parameterization mode:
+    #   "centernet": (wh, off) center + size regression (v1-v6)
+    #   "ltrb":      FCOS-style independent 4-edge distances (left, top, right, bottom) from interior pixels (v7)
+    box_mode: str = "centernet"
+    # Offset activation mode (used when box_mode == "centernet"):
     #   "sigmoid": (0, 1) classic single-cell center offset (v1-v4)
-    #   "wide":    (-1, 2) widened offset supporting 3x3 multi-positive box regression (v5)
+    #   "wide":    (-1, 2) widened offset supporting 3x3 multi-positive box regression (v5-v6)
     off_mode: str = "sigmoid"
-    # Optional Stage-2 RoIAlign (7x7) Box + IoU Refiner on DINOv3 stride-4 + FPN P3 (v6)
+    # Optional Stage-2 RoIAlign (7x7) Box + IoU Refiner on DINOv3 stride-4 + FPN P3 (v6-v7)
     use_roi_refiner: bool = False
     roi_output_size: int = 7
     roi_context_scale: float = 1.25
     roi_score_alpha: float = 0.35
     roi_top_k: int = 48
+    roi_iters: int = 1
     # Head channel widths
     attn_proj_dim: int = 64
     fpn_dim: int = 256
@@ -79,6 +84,8 @@ class DataConfig:
     ignore_crowd: bool = True
     # Minimum normalized box area to keep
     min_box_area: float = 1e-4
+    # Training-time photometric/night jitter + direction-safe horizontal flip (v7)
+    augment: bool = False
 
 
 @dataclass
@@ -100,7 +107,10 @@ class TrainConfig:
     neg_loss_norm: float = 4.0
     # Center neighborhood radius for multi-positive box regression (0 = center cell only, 1 = 3x3)
     box_radius: int = 0
-    # Stage-2 RoI Refiner training controls (v6)
+    # Adaptive interior supervision for box_mode="ltrb" (v7): central box fraction & max cell radius
+    interior_box_frac: float = 0.50
+    interior_max_radius: int = 3
+    # Stage-2 RoI Refiner training controls (v6-v7)
     freeze_stage1: bool = False
     roi_loss_weight: float = 1.0
     roi_jitter_per_gt: int = 3

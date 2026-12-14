@@ -31,7 +31,7 @@ BASE_DIR = Path(__file__).resolve().parent
 RUNS_DIR = BASE_DIR / "runs"
 UI_HTML_PATH = BASE_DIR / "ui.html"
 
-DEFAULT_CHECKPOINT = "runs/qwen35_centernet_v6_roi_p1/best.pt"
+DEFAULT_CHECKPOINT = "runs/qwen35_centernet_v7_ltrb_cascade/best.pt"
 
 app = FastAPI(title="Qwen3.5 Attention-Guided CenterNet UI")
 
@@ -135,11 +135,13 @@ class ModelManager:
             use_rgb_stem=mcfg.get("use_rgb_stem", False),
             use_presence_gate=mcfg.get("use_presence_gate", False),
             spatial_channels=ckpt.get("spatial_channels", None),
+            box_mode=mcfg.get("box_mode", "centernet"),
             off_mode=mcfg.get("off_mode", "sigmoid"),
             use_roi_refiner=bool(mcfg.get("use_roi_refiner", False)),
             roi_output_size=int(mcfg.get("roi_output_size", 7)),
             roi_context_scale=float(mcfg.get("roi_context_scale", 1.25)),
             roi_score_alpha=float(mcfg.get("roi_score_alpha", 0.35)),
+            roi_iters=int(mcfg.get("roi_iters", 1)),
         ).to("cuda").eval()
         hd.load_state_dict(ckpt["head_state_dict"])
 
