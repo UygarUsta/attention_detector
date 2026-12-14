@@ -317,6 +317,7 @@ class Qwen35BackboneExtractor(nn.Module):
         query: str,
         enable_grad: bool = False,
         prompt_template: Optional[str] = None,
+        max_pixels: Optional[int] = None,
     ) -> ExtractedFeatures:
         """Run Qwen3.5 forward and return spatial attention maps, features, stats, and aligned RGB.
 
@@ -341,11 +342,13 @@ class Qwen35BackboneExtractor(nn.Module):
         chat_text = self.processor.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True
         )
+        longest_edge = int(max_pixels) if max_pixels is not None else self.max_pixels
+        shortest_edge = min(self.min_pixels, longest_edge)
         inputs = self.processor(
             text=[chat_text],
             images=[image],
             return_tensors="pt",
-            size={"shortest_edge": self.min_pixels, "longest_edge": self.max_pixels},
+            size={"shortest_edge": shortest_edge, "longest_edge": longest_edge},
         )
         inputs = {k: v.to(self.device_str) if torch.is_tensor(v) else v for k, v in inputs.items()}
 

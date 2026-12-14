@@ -76,6 +76,15 @@ class DataConfig:
     refcoco_train_files: List[str] = field(default_factory=list)
     refcoco_val_files: List[str] = field(default_factory=list)
     refcoco_mix_prob: float = 0.45
+    # Optional GUI & OCR grounding datasets (WaveUI, FUNSD, ScreenSpot, Custom JSONL — v8)
+    waveui_train_files: List[str] = field(default_factory=list)
+    waveui_weight: float = 0.25
+    funsd_train_files: List[str] = field(default_factory=list)
+    funsd_weight: float = 0.10
+    custom_train_files: List[str] = field(default_factory=list)
+    custom_weight: float = 0.10
+    gui_val_files: List[str] = field(default_factory=list)
+    funsd_val_files: List[str] = field(default_factory=list)
     # Probability of sampling a negative query (category absent from image -> empty GT heatmap)
     neg_query_prob: float = 0.25
     # Optional list of category names to hold out from training for zero-shot open-vocab testing

@@ -19,8 +19,13 @@ from backbone import Qwen35BackboneExtractor
 from config import DataConfig, ExperimentConfig, ModelConfig, TrainConfig
 from dataset import (
     CocoGroundingDataset,
+    CustomJsonlGroundingDataset,
+    FunsdWordGroundingDataset,
     MixedGroundingDataset,
+    MultiSourceGroundingDataset,
     RefCocoGroundingDataset,
+    ScreenSpotDataset,
+    WaveUiGroundingDataset,
     apply_grounding_augmentation,
     identity_collate,
 )
@@ -99,6 +104,17 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--refcoco-val", type=str, nargs="*", default=[], help="Optional RefCOCO/+/g val parquet paths")
     p.add_argument("--refcoco-mix-prob", type=float, default=0.45, help="Fraction of training samples drawn from RefCOCO/+/g")
     p.add_argument("--max-refcoco-val", type=int, default=300)
+    p.add_argument("--waveui-train", type=str, nargs="*", default=[], help="Optional Wave-UI train parquet paths/globs (v8)")
+    p.add_argument("--waveui-weight", type=float, default=0.25, help="Sampling weight for Wave-UI in multi-source mix")
+    p.add_argument("--funsd-train", type=str, nargs="*", default=[], help="Optional FUNSD word-OCR train parquet paths (v8)")
+    p.add_argument("--funsd-weight", type=float, default=0.10, help="Sampling weight for FUNSD in multi-source mix")
+    p.add_argument("--custom-train", type=str, nargs="*", default=[], help="Optional custom user-labeled JSONL files (v8)")
+    p.add_argument("--custom-weight", type=float, default=0.10, help="Sampling weight for custom JSONL data")
+    p.add_argument("--gui-val", type=str, nargs="*", default=[], help="Optional ScreenSpot parquet paths/globs for GUI eval (v8)")
+    p.add_argument("--max-gui-val", type=int, default=300)
+    p.add_argument("--funsd-val", type=str, nargs="*", default=[], help="Optional FUNSD test parquet paths for OCR eval (v8)")
+    p.add_argument("--max-funsd-val", type=int, default=200)
+    p.add_argument("--eval-only", action="store_true", help="Run evaluation on configured val sets and exit")
     p.add_argument("--neg-query-prob", type=float, default=0.25)
     p.add_argument("--neg-loss-norm", type=float, default=4.0)
     p.add_argument("--giou-weight", type=float, default=2.0)
@@ -256,6 +272,14 @@ def main() -> None:
             refcoco_train_files=list(args.refcoco_train),
             refcoco_val_files=list(args.refcoco_val),
             refcoco_mix_prob=args.refcoco_mix_prob,
+            waveui_train_files=list(args.waveui_train),
+            waveui_weight=args.waveui_weight,
+            funsd_train_files=list(args.funsd_train),
+            funsd_weight=args.funsd_weight,
+            custom_train_files=list(args.custom_train),
+            custom_weight=args.custom_weight,
+            gui_val_files=list(args.gui_val),
+            funsd_val_files=list(args.funsd_val),
             neg_query_prob=args.neg_query_prob,
             holdout_categories=list(args.holdout_categories),
             augment=args.augment,
@@ -456,57 +480,39 @@ def main() -> None:
         )
         print(f"[Data] RefCOCO Val pairs: {len(ref_val_ds)} (unique val imgs excluded from train: {len(ref_val_img_ids)})")
 
-    coco_train_cap = cfg.data.max_train_samples
-    if cfg.data.refcoco_train_files and cfg.data.max_train_samples is not None:
-        coco_train_cap = max(1, int(round(cfg.data.max_train_samples * (1.0 - cfg.data.refcoco_mix_prob))))
+    gui_val_loader: DataLoader | None = None
+    if cfg.data.gui_val_files:
+        gui_val_ds = ScreenSpotDataset(
+            parquet_files=cfg.data.gui_val_files,
+            max_samples=args.max_gui_val if args.max_gui_val > 0 else None,
+            seed=cfg.train.seed + 11,
+        )
+        gui_val_loader = DataLoader(
+            gui_val_ds,
+            batch_size=1,
+            shuffle=False,
+            num_workers=cfg.train.num_workers,
+            collate_fn=identity_collate,
+        )
+        print(f"[Data] ScreenSpot GUI Val pairs: {len(gui_val_ds)} (pool={len(gui_val_ds.all_samples)})")
 
-    coco_train_ds = CocoGroundingDataset(
-        ann_json=cfg.data.train_json,
-        img_dir=cfg.data.train_img_dir,
-        max_samples=coco_train_cap,
-        neg_query_prob=cfg.data.neg_query_prob,
-        holdout_categories=cfg.data.holdout_categories,
-        exclude_image_ids=ref_val_img_ids,
-        ignore_crowd=cfg.data.ignore_crowd,
-        min_box_area=cfg.data.min_box_area,
-        seed=cfg.train.seed,
-        resample_each_epoch=cfg.data.resample_each_epoch,
-    )
-
-    if cfg.data.refcoco_train_files:
-        ref_train_cap = None
-        if cfg.data.max_train_samples is not None:
-            ref_train_cap = max(1, int(round(cfg.data.max_train_samples * cfg.data.refcoco_mix_prob)))
-        ref_train_ds = RefCocoGroundingDataset(
-            parquet_files=cfg.data.refcoco_train_files,
-            img_dirs=[cfg.data.train_img_dir, cfg.data.val_img_dir],
-            max_samples=ref_train_cap,
-            neg_query_prob=min(0.15, cfg.data.neg_query_prob),
-            exclude_image_ids=ref_val_img_ids,
-            min_box_area=cfg.data.min_box_area,
-            seed=cfg.train.seed + 3,
-            resample_each_epoch=cfg.data.resample_each_epoch,
-            random_caption=True,
+    funsd_val_loader: DataLoader | None = None
+    if cfg.data.funsd_val_files:
+        funsd_val_ds = FunsdWordGroundingDataset(
+            parquet_files=cfg.data.funsd_val_files,
+            max_samples=args.max_funsd_val if args.max_funsd_val > 0 else None,
+            neg_query_prob=0.10,
+            min_box_area=5e-5,
+            seed=cfg.train.seed + 13,
         )
-        epoch_n = cfg.data.max_train_samples or (len(coco_train_ds) + len(ref_train_ds))
-        train_ds = MixedGroundingDataset(
-            coco_ds=coco_train_ds,
-            refcoco_ds=ref_train_ds,
-            refcoco_mix_prob=cfg.data.refcoco_mix_prob,
-            epoch_samples=epoch_n,
-            seed=cfg.train.seed,
+        funsd_val_loader = DataLoader(
+            funsd_val_ds,
+            batch_size=1,
+            shuffle=False,
+            num_workers=cfg.train.num_workers,
+            collate_fn=identity_collate,
         )
-        print(
-            f"[Data] Mixed Train pairs/epoch: {len(train_ds)} "
-            f"(COCO pool={len(coco_train_ds.all_samples)}, RefCOCO pool={len(ref_train_ds.all_samples)}, "
-            f"ref_prob={cfg.data.refcoco_mix_prob:.2f}, resample={cfg.data.resample_each_epoch})"
-        )
-    else:
-        train_ds = coco_train_ds
-        print(
-            f"[Data] Train pairs/epoch: {len(train_ds)} (pool={len(train_ds.all_samples)}, "
-            f"resample={cfg.data.resample_each_epoch})"
-        )
+        print(f"[Data] FUNSD OCR Val pairs: {len(funsd_val_ds)} (pool={len(funsd_val_ds.all_samples)})")
 
     val_ds = CocoGroundingDataset(
         ann_json=cfg.data.val_json,
@@ -519,7 +525,6 @@ def main() -> None:
         seed=cfg.train.seed + 1,
     )
     print(f"[Data] COCO Val pairs: {len(val_ds)}")
-
     val_loader = DataLoader(
         val_ds,
         batch_size=1,
@@ -527,6 +532,183 @@ def main() -> None:
         num_workers=cfg.train.num_workers,
         collate_fn=identity_collate,
     )
+
+    if args.eval_only:
+        vis_dir = out_dir / "vis_eval" if cfg.train.vis_samples > 0 else None
+        val_metrics = evaluate(backbone, head, val_loader, cfg, vis_dir=vis_dir, vis_prefix="coco")
+        print(
+            f"[Eval] COCO Val       | AP50={val_metrics['AP50']:.4f} | AP75={val_metrics['AP75']:.4f} | "
+            f"mAP50:95={val_metrics['mAP50_95']:.4f} | P@50={val_metrics['prec50']:.3f} "
+            f"R@50={val_metrics['rec50']:.3f} | negFP={val_metrics['neg_fp_rate']:.3f}",
+            flush=True,
+        )
+        eval_out: Dict[str, object] = {"coco_val": val_metrics}
+        if ref_val_loader is not None:
+            rm = evaluate(backbone, head, ref_val_loader, cfg, vis_dir=vis_dir, vis_prefix="ref", vis_limit=4)
+            print(
+                f"[Eval] RefCOCO Val    | AP50={rm['AP50']:.4f} | AP75={rm['AP75']:.4f} | "
+                f"mAP50:95={rm['mAP50_95']:.4f} | P@50={rm['prec50']:.3f} "
+                f"R@50={rm['rec50']:.3f} | negFP={rm['neg_fp_rate']:.3f}",
+                flush=True,
+            )
+            eval_out["ref_val"] = rm
+        if gui_val_loader is not None:
+            gm = evaluate(backbone, head, gui_val_loader, cfg, vis_dir=vis_dir, vis_prefix="gui", vis_limit=6)
+            print(
+                f"[Eval] ScreenSpot Val | AP50={gm['AP50']:.4f} | AP75={gm['AP75']:.4f} | "
+                f"mAP50:95={gm['mAP50_95']:.4f} | P@50={gm['prec50']:.3f} R@50={gm['rec50']:.3f}",
+                flush=True,
+            )
+            eval_out["gui_val"] = gm
+        if funsd_val_loader is not None:
+            fm = evaluate(backbone, head, funsd_val_loader, cfg, vis_dir=vis_dir, vis_prefix="funsd", vis_limit=4)
+            print(
+                f"[Eval] FUNSD OCR Val  | AP50={fm['AP50']:.4f} | AP75={fm['AP75']:.4f} | "
+                f"mAP50:95={fm['mAP50_95']:.4f} | P@50={fm['prec50']:.3f} "
+                f"R@50={fm['rec50']:.3f} | negFP={fm['neg_fp_rate']:.3f}",
+                flush=True,
+            )
+            eval_out["funsd_val"] = fm
+        with (out_dir / "eval_metrics.json").open("w", encoding="utf-8") as ef:
+            json.dump(eval_out, ef, indent=2)
+        backbone.remove_hooks()
+        return
+
+    has_extra_v8 = bool(cfg.data.waveui_train_files or cfg.data.funsd_train_files or cfg.data.custom_train_files)
+    if has_extra_v8:
+        w_ref = cfg.data.refcoco_mix_prob if cfg.data.refcoco_train_files else 0.0
+        w_wave = cfg.data.waveui_weight if cfg.data.waveui_train_files else 0.0
+        w_funsd = cfg.data.funsd_weight if cfg.data.funsd_train_files else 0.0
+        w_cust = cfg.data.custom_weight if cfg.data.custom_train_files else 0.0
+        w_coco = max(0.05, 1.0 - (w_ref + w_wave + w_funsd + w_cust))
+        w_sum = w_coco + w_ref + w_wave + w_funsd + w_cust
+
+        epoch_n = cfg.data.max_train_samples or 6000
+        sources: List[tuple[str, torch.utils.data.Dataset, float]] = []
+
+        coco_cap = max(1, int(round(epoch_n * (w_coco / w_sum))))
+        coco_train_ds = CocoGroundingDataset(
+            ann_json=cfg.data.train_json,
+            img_dir=cfg.data.train_img_dir,
+            max_samples=coco_cap,
+            neg_query_prob=cfg.data.neg_query_prob,
+            holdout_categories=cfg.data.holdout_categories,
+            exclude_image_ids=ref_val_img_ids,
+            ignore_crowd=cfg.data.ignore_crowd,
+            min_box_area=cfg.data.min_box_area,
+            seed=cfg.train.seed,
+            resample_each_epoch=cfg.data.resample_each_epoch,
+        )
+        sources.append(("coco", coco_train_ds, w_coco / w_sum))
+
+        if cfg.data.refcoco_train_files and w_ref > 0.0:
+            ref_cap = max(1, int(round(epoch_n * (w_ref / w_sum))))
+            ref_train_ds = RefCocoGroundingDataset(
+                parquet_files=cfg.data.refcoco_train_files,
+                img_dirs=[cfg.data.train_img_dir, cfg.data.val_img_dir],
+                max_samples=ref_cap,
+                neg_query_prob=min(0.15, cfg.data.neg_query_prob),
+                exclude_image_ids=ref_val_img_ids,
+                min_box_area=cfg.data.min_box_area,
+                seed=cfg.train.seed + 3,
+                resample_each_epoch=cfg.data.resample_each_epoch,
+                random_caption=True,
+            )
+            sources.append(("refcoco", ref_train_ds, w_ref / w_sum))
+
+        if cfg.data.waveui_train_files and w_wave > 0.0:
+            wave_cap = max(1, int(round(epoch_n * (w_wave / w_sum))))
+            wave_train_ds = WaveUiGroundingDataset(
+                parquet_files=cfg.data.waveui_train_files,
+                max_samples=wave_cap,
+                neg_query_prob=0.10,
+                exclude_sources=("screenspot",),
+                min_box_area=5e-5,
+                seed=cfg.train.seed + 17,
+                resample_each_epoch=cfg.data.resample_each_epoch,
+                random_query=True,
+            )
+            sources.append(("wave_ui", wave_train_ds, w_wave / w_sum))
+
+        if cfg.data.funsd_train_files and w_funsd > 0.0:
+            funsd_cap = max(1, int(round(epoch_n * (w_funsd / w_sum))))
+            funsd_train_ds = FunsdWordGroundingDataset(
+                parquet_files=cfg.data.funsd_train_files,
+                max_samples=funsd_cap,
+                neg_query_prob=0.10,
+                min_box_area=5e-5,
+                seed=cfg.train.seed + 19,
+                resample_each_epoch=cfg.data.resample_each_epoch,
+            )
+            sources.append(("funsd", funsd_train_ds, w_funsd / w_sum))
+
+        if cfg.data.custom_train_files and w_cust > 0.0:
+            cust_cap = max(1, int(round(epoch_n * (w_cust / w_sum))))
+            cust_train_ds = CustomJsonlGroundingDataset(
+                jsonl_files=cfg.data.custom_train_files,
+                max_samples=cust_cap,
+                seed=cfg.train.seed + 23,
+                resample_each_epoch=cfg.data.resample_each_epoch,
+            )
+            sources.append(("custom", cust_train_ds, w_cust / w_sum))
+
+        train_ds = MultiSourceGroundingDataset(sources=sources, epoch_samples=epoch_n, seed=cfg.train.seed)
+        src_desc = ", ".join(
+            f"{n}={w:.0%} (pool={len(getattr(d, 'all_samples', d))})" for n, d, w in train_ds.sources
+        )
+        print(f"[Data] Multi-Source Train pairs/epoch: {len(train_ds)} | {src_desc}")
+    else:
+        coco_train_cap = cfg.data.max_train_samples
+        if cfg.data.refcoco_train_files and cfg.data.max_train_samples is not None:
+            coco_train_cap = max(1, int(round(cfg.data.max_train_samples * (1.0 - cfg.data.refcoco_mix_prob))))
+
+        coco_train_ds = CocoGroundingDataset(
+            ann_json=cfg.data.train_json,
+            img_dir=cfg.data.train_img_dir,
+            max_samples=coco_train_cap,
+            neg_query_prob=cfg.data.neg_query_prob,
+            holdout_categories=cfg.data.holdout_categories,
+            exclude_image_ids=ref_val_img_ids,
+            ignore_crowd=cfg.data.ignore_crowd,
+            min_box_area=cfg.data.min_box_area,
+            seed=cfg.train.seed,
+            resample_each_epoch=cfg.data.resample_each_epoch,
+        )
+
+        if cfg.data.refcoco_train_files:
+            ref_train_cap = None
+            if cfg.data.max_train_samples is not None:
+                ref_train_cap = max(1, int(round(cfg.data.max_train_samples * cfg.data.refcoco_mix_prob)))
+            ref_train_ds = RefCocoGroundingDataset(
+                parquet_files=cfg.data.refcoco_train_files,
+                img_dirs=[cfg.data.train_img_dir, cfg.data.val_img_dir],
+                max_samples=ref_train_cap,
+                neg_query_prob=min(0.15, cfg.data.neg_query_prob),
+                exclude_image_ids=ref_val_img_ids,
+                min_box_area=cfg.data.min_box_area,
+                seed=cfg.train.seed + 3,
+                resample_each_epoch=cfg.data.resample_each_epoch,
+                random_caption=True,
+            )
+            epoch_n = cfg.data.max_train_samples or (len(coco_train_ds) + len(ref_train_ds))
+            train_ds = MixedGroundingDataset(
+                coco_ds=coco_train_ds,
+                refcoco_ds=ref_train_ds,
+                refcoco_mix_prob=cfg.data.refcoco_mix_prob,
+                epoch_samples=epoch_n,
+                seed=cfg.train.seed,
+            )
+            print(
+                f"[Data] Mixed Train pairs/epoch: {len(train_ds)} "
+                f"(COCO pool={len(coco_train_ds.all_samples)}, RefCOCO pool={len(ref_train_ds.all_samples)}, "
+                f"ref_prob={cfg.data.refcoco_mix_prob:.2f}, resample={cfg.data.resample_each_epoch})"
+            )
+        else:
+            train_ds = coco_train_ds
+            print(
+                f"[Data] Train pairs/epoch: {len(train_ds)} (pool={len(train_ds.all_samples)}, "
+                f"resample={cfg.data.resample_each_epoch})"
+            )
 
     n_epoch_samples_default = len(train_ds)
     steps_per_epoch = max(1, math.ceil(n_epoch_samples_default / cfg.train.grad_accum_steps))
@@ -675,11 +857,15 @@ def main() -> None:
             img_in = sample["image"]
             boxes_in = sample["boxes"]
             if cfg.data.augment:
+                # Never horizontally flip GUI or OCR text screenshots (would mirror text!)
+                src_tag = str(sample.get("source", "coco"))
+                allow_flip = src_tag not in {"wave_ui", "funsd", "screenspot"}
                 img_in, boxes_in = apply_grounding_augmentation(
                     img_in,
                     boxes_in,
                     sample["query"],
                     random.Random(cfg.train.seed + 777 + epoch * 200003 + step_idx),
+                    allow_hflip=allow_flip,
                 )
             p_tmpl = (
                 sample_prompt_template(random.Random(cfg.train.seed + 999 + epoch * 100003 + step_idx))
@@ -887,6 +1073,28 @@ def main() -> None:
                 vis_prefix="ref",
                 vis_limit=4,
             )
+        gui_val_metrics: Dict[str, float] | None = None
+        if gui_val_loader is not None:
+            gui_val_metrics = evaluate(
+                backbone=backbone,
+                head=head,
+                val_loader=gui_val_loader,
+                cfg=cfg,
+                vis_dir=vis_ep_dir,
+                vis_prefix="gui",
+                vis_limit=4,
+            )
+        funsd_val_metrics: Dict[str, float] | None = None
+        if funsd_val_loader is not None:
+            funsd_val_metrics = evaluate(
+                backbone=backbone,
+                head=head,
+                val_loader=funsd_val_loader,
+                cfg=cfg,
+                vis_dir=vis_ep_dir,
+                vis_prefix="funsd",
+                vis_limit=4,
+            )
         layer_imp = summarize_layer_importance(backbone, head)
         print(
             f"=== Epoch {epoch+1} Done ({train_sec:.1f}s) | "
@@ -898,10 +1106,25 @@ def main() -> None:
         )
         if ref_val_metrics is not None:
             print(
-                f"    RefCOCO Val | AP50={ref_val_metrics['AP50']:.4f} | AP75={ref_val_metrics['AP75']:.4f} | "
+                f"    RefCOCO Val    | AP50={ref_val_metrics['AP50']:.4f} | AP75={ref_val_metrics['AP75']:.4f} | "
                 f"mAP50:95={ref_val_metrics['mAP50_95']:.4f} | "
                 f"P@50={ref_val_metrics['prec50']:.3f} R@50={ref_val_metrics['rec50']:.3f} | "
                 f"negFP={ref_val_metrics['neg_fp_rate']:.3f}",
+                flush=True,
+            )
+        if gui_val_metrics is not None:
+            print(
+                f"    ScreenSpot Val | AP50={gui_val_metrics['AP50']:.4f} | AP75={gui_val_metrics['AP75']:.4f} | "
+                f"mAP50:95={gui_val_metrics['mAP50_95']:.4f} | "
+                f"P@50={gui_val_metrics['prec50']:.3f} R@50={gui_val_metrics['rec50']:.3f}",
+                flush=True,
+            )
+        if funsd_val_metrics is not None:
+            print(
+                f"    FUNSD OCR Val  | AP50={funsd_val_metrics['AP50']:.4f} | AP75={funsd_val_metrics['AP75']:.4f} | "
+                f"mAP50:95={funsd_val_metrics['mAP50_95']:.4f} | "
+                f"P@50={funsd_val_metrics['prec50']:.3f} R@50={funsd_val_metrics['rec50']:.3f} | "
+                f"negFP={funsd_val_metrics['neg_fp_rate']:.3f}",
                 flush=True,
             )
         print(f"    Learned layer importance: {layer_imp}", flush=True)
@@ -914,16 +1137,23 @@ def main() -> None:
         }
         if ref_val_metrics is not None:
             ep_record["ref_val"] = ref_val_metrics
+        if gui_val_metrics is not None:
+            ep_record["gui_val"] = gui_val_metrics
+        if funsd_val_metrics is not None:
+            ep_record["funsd_val"] = funsd_val_metrics
         history.append(ep_record)
         with metrics_path.open("w", encoding="utf-8") as f:
             json.dump(history, f, indent=2)
         save_training_curves(step_logs, history, out_dir / "training_curves.png")
 
-        score_for_best = (
-            0.5 * (val_metrics["AP50"] + ref_val_metrics["AP50"])
-            if ref_val_metrics is not None
-            else val_metrics["AP50"]
-        )
+        score_parts = [val_metrics["AP50"]]
+        if ref_val_metrics is not None:
+            score_parts.append(ref_val_metrics["AP50"])
+        if gui_val_metrics is not None:
+            score_parts.append(gui_val_metrics["AP50"])
+        if funsd_val_metrics is not None:
+            score_parts.append(funsd_val_metrics["AP50"])
+        score_for_best = float(sum(score_parts) / len(score_parts))
         end_gs = (epoch + 1) * n_epoch_samples
         ckpt_base = build_ckpt(
             ckpt_epoch=epoch + 1,

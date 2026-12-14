@@ -7,8 +7,12 @@ import torch
 
 from dataset import (
     CocoGroundingDataset,
+    FunsdWordGroundingDataset,
     MixedGroundingDataset,
+    MultiSourceGroundingDataset,
     RefCocoGroundingDataset,
+    ScreenSpotDataset,
+    WaveUiGroundingDataset,
     apply_grounding_augmentation,
 )
 from head import AttentionCenterNetHead
@@ -234,6 +238,27 @@ def main() -> None:
         )
         print(f"     Sample RefCOCO train query: {ex_ref['query']!r} | boxes={tuple(ex_ref['boxes'].shape)}")
         print(f"     Sample RefCOCO val   query: {ex_val['query']!r} | boxes={tuple(ex_val['boxes'].shape)}")
+
+    # Verify v8 Wave-UI, FUNSD & ScreenSpot datasets if present on disk
+    wave_files = sorted(glob.glob("/mnt/d/Datasets/wave_ui/data/train-*.parquet"))
+    funsd_tr_files = sorted(glob.glob("/mnt/d/Datasets/funsd/funsd/train-*.parquet"))
+    ss_files = sorted(glob.glob("/mnt/d/Datasets/screenspot/data/*.parquet"))
+    if wave_files and funsd_tr_files and ss_files:
+        wu_ds = WaveUiGroundingDataset(wave_files[:5], max_samples=500, exclude_sources=("screenspot",))
+        fn_ds = FunsdWordGroundingDataset(funsd_tr_files, max_samples=500)
+        ss_ds = ScreenSpotDataset(ss_files, max_samples=300)
+        ex_wu = wu_ds[0]
+        ex_fn = fn_ds[0]
+        ex_ss = ss_ds[0]
+        ms = MultiSourceGroundingDataset([("wave_ui", wu_ds, 0.6), ("funsd", fn_ds, 0.4)], epoch_samples=200)
+        assert len(ms) == 200
+        print(
+            f"[OK] v8 GUI+OCR Datasets | WaveUI(5 shards)={len(wu_ds.all_samples)} | "
+            f"FUNSD={len(fn_ds.all_samples)} | ScreenSpot={len(ss_ds.all_samples)} (eval={len(ss_ds)})"
+        )
+        print(f"     WaveUI sample: {ex_wu['query']!r} | size={ex_wu['image'].size} | boxes={tuple(ex_wu['boxes'].shape)}")
+        print(f"     FUNSD  sample: {ex_fn['query']!r} | size={ex_fn['image'].size} | boxes={tuple(ex_fn['boxes'].shape)}")
+        print(f"     ScreenSpot   : {ex_ss['query']!r} | size={ex_ss['image'].size} | boxes={tuple(ex_ss['boxes'].shape)}")
 
 
 if __name__ == "__main__":

@@ -326,10 +326,19 @@
           <span class="chip" data-q="helmet">helmet</span>
           <span class="chip" data-q="safety vest">safety vest</span>
           <span class="chip" data-q="license plate">license plate</span>
+          <span class="chip" data-q="search bar">search bar</span>
           <span class="chip" data-q="beach ball">beach ball</span>
         </div>
 
-        <div style="margin-top: 14px;">
+        <div style="margin-top: 12px;">
+          <label for="resSelect">Çözünürlük Bütçesi (max_pixels)</label>
+          <select id="resSelect" style="margin-bottom: 12px;">
+            <option value="262144">512×512 (Hızlı · 262k px)</option>
+            <option value="589824" selected>768×768 (Varsayılan · 590k px)</option>
+            <option value="1048576">1024×1024 (Yüksek / UI &amp; OCR · 1.05M px)</option>
+            <option value="1638400">1280×1280 (Ultra / Küçük İkon · 1.64M px)</option>
+          </select>
+
           <div class="slider-row"><span>Score Threshold (anlık)</span><span class="val" id="threshVal">0.25</span></div>
           <input id="threshSlider" type="range" min="0.05" max="0.90" step="0.01" value="0.25" />
 
@@ -441,6 +450,7 @@
     const errorBox = document.getElementById("errorBox");
 
     const threshSlider = document.getElementById("threshSlider");
+    const resSelect = document.getElementById("resSelect");
     const nmsSlider = document.getElementById("nmsSlider");
     const alphaSlider = document.getElementById("alphaSlider");
     const threshVal = document.getElementById("threshVal");
@@ -582,6 +592,7 @@
             query,
             checkpoint: ckptSelect.value || null,
             nms_iou: Number(nmsSlider.value),
+            max_pixels: Number(resSelect.value) || null,
           }),
         });
         const data = await res.json();

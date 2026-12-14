@@ -26,6 +26,10 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
      - **Adaptive Interior Multi-Positive Supervision** (`--interior-box-frac 0.50 --interior-max-radius 3`): tiny objects/sub-parts (`<2` grid cells, e.g. headlights/logos) stay strict `1×1`, while large objects get up to `7×7` center-weighted interior supervision with smallest-area assignment for nested targets.
      - **2-Iteration Cascade `RoIBoxRefiner`** (`--roi-iters 2`): Pass 1 (`1.25×` context, `±50%` delta, `IoU ≥ 0.35`) snaps coarse offsets; Pass 2 (`1.12×` tight border context, `±25%` delta, `IoU ≥ 0.55`) snaps exact boundaries (`+1.3K` params, `~0 ms` measurable overhead).
      - **Realistic Night/Photometric + Direction-Safe Horizontal Flip Augmentation** (`--augment`): `50%` brightness/contrast/color/gamma jitter (`brightness 0.45–1.25`, `gamma 0.65–1.65`) for dark/CCTV robustness + `50%` horizontal flip automatically skipped on directional queries (`left/right/east/west`).
+   - **`v8` Omni-Grounding (Natural Scenes + Web/Desktop/Mobile GUI + Document OCR + Custom JSONL):**
+     - Multi-source training (`MultiSourceGroundingDataset`) mixing `35% COCO + 25% RefCOCO/+/g + 28% Wave-UI (62.5k leak-free UI+OCR, screenspot excluded) + 12% FUNSD (6.1k document word/phrase OCR)` + drop-in `--custom-train` JSONL support.
+     - Automatically disables horizontal flip on GUI/OCR screenshots so text is never mirrored.
+     - Live Web UI **Resolution Budget Selector** (`512×512`, `768×768`, `1024×1024`, `1280×1280` `max_pixels`, zero model reload) unlocks pinpoint localization of tiny `10px` multilingual desktop/ERP UI labels in `<1s`.
    - Optional lightweight **LoRA** (`LoRALinear`, `r=16`, `alpha=32`, `0.72M` params) on `q_proj, k_proj, v_proj` of `L7, L11, L15, L19` so CenterNet + GIoU gradients directly sharpen prefill attention peaks while keeping Vision Encoder + `L0–L6` frozen.
    - Supports 3 ablation modes (`--feature-mode`): `full`, `attn_plus_vit`, `attn_only`.
 
@@ -42,7 +46,8 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
 | `v4` (`+DINOv3 s4/8/16 +36k`) | `512–768px` | `6k × 6 ep` *(36k fresh)* | `L7/11/15/19` LoRA + frozen DINOv3 | `0.4270` | `0.1183` | `0.1755` | `0.507` | `0.489` | `0.094` | `6.54 GB` |
 | `v5` (`+RefCOCO/+/g +3×3`) | `512–768px` | `6k × 6 ep` *(55% COCO + 45% RefCOCO)* | `L7/11/15/19` LoRA + frozen DINOv3 | `0.4532` | `0.1629` | `0.2051` | `0.513` | `0.502` | `0.094` | `6.57 GB` |
 | `v6` (`+Stage-2 RoIAlign s4`, P1) | `512–768px` | `6k × 2 ep` *(Stage-1 frozen, 1.29M)* | Frozen `v5` + `RoIBoxRefiner` | `0.4827` | `0.1914` | `0.2358` | `0.521` | **`0.538`** | **`0.062`** | `4.79 GB` |
-| **`v7` (`+LTRB +Cascade-2× +Aug`)** | `512–768px` | `6k × 4 ep` *(55% COCO + 45% RefCOCO)* | `L7/11/15/19` LoRA + DINOv3 + Cascade RoI | **`0.4958`** | **`0.2658`** | **`0.2695`** | **`0.553`** | `0.535` | `0.094` | `6.70 GB` |
+| `v7` (`+LTRB +Cascade-2× +Aug`) | `512–768px` | `6k × 4 ep` *(55% COCO + 45% RefCOCO)* | `L7/11/15/19` LoRA + DINOv3 + Cascade RoI | **`0.4958`** | **`0.2658`** | **`0.2695`** | **`0.553`** | `0.535` | `0.094` | `6.70 GB` |
+| **`v8` (`+WaveUI +FUNSD Omni`)** | `512–768px` | `6k × 4 ep` *(35% COCO + 25% Ref + 28% UI + 12% OCR)* | `L7/11/15/19` LoRA + DINOv3 + Cascade RoI | `0.4930` *(Ep3: **`0.5022`**)* | `0.2527` | `0.2655` | `0.544` | **`0.538`** | **`0.062`** | `7.53 GB` |
 
 ### Leak-Free RefCOCO / RefCOCO+ / RefCOCOg Val (300 Referring Expression Pairs)
 
@@ -50,11 +55,19 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
 |---|---:|---:|---:|---:|---:|---:|
 | `v4` *(zero-shot COCO only)* | `0.5062` | `0.2322` | `0.2578` | `0.546` | `0.492` | **`0.065`** |
 | `v5` (`+RefCOCO/+/g +3×3`) | `0.8552` | `0.6840` | `0.5787` | **`0.814`** | `0.841` | `0.100` |
-| `v6` (`+Stage-2 RoIAlign s4`, P1) | `0.8544` | `0.6795` | `0.5723` | `0.795` | **`0.878`** | `0.100` |
-| **`v7` (`+LTRB +Cascade-2× +Aug`)** | **`0.8553`** | **`0.7213`** | **`0.6293`** | `0.795` | **`0.878`** | `0.133` |
+| `v6` (`+Stage-2 RoIAlign s4`, P1) | `0.8544` | `0.6795` | `0.5723` | `0.795` | `0.878` | `0.100` |
+| `v7` (`+LTRB +Cascade-2× +Aug`) | `0.8553` | **`0.7213`** | `0.6293` | `0.795` | `0.878` | `0.133` |
+| **`v8` (`+WaveUI +FUNSD Omni`)** | **`0.8646`** | `0.7195` | **`0.6387`** | `0.799` | **`0.896`** | `0.167` |
 
-- **Zero-Shot Open-Vocabulary & UI/Night Generalization (`v3`–`v7`):**
-  Cleanly localizes unseen categories, complex referring expressions, brand/UI elements, and dark night CCTV scenes (`"helmet"`, `"safety vest"`, `"license plate"`, `"petrol ofisi logo"`, `"renault logo"`, `"pump nozzle"`, `"cocomini text"`, `"google logo"`, `"search bar"`, `"person who is standing"`) while suppressing absent zero-shot queries (`"beach ball"` on construction scene → `presence_prob = 0.002`, `0` detections). In **`v7`**, switching Stage-1 to independent 4-edge `(l, t, r, b)` + adaptive interior + 2-iteration Cascade `RoIAlign` + night/flip augmentation jumped COCO `AP75` by **+38.9%** over `v6` (`0.1914 → 0.2658`, **2.25×** over `v4`), COCO `mAP50:95` to **`0.2695`** (+14.3%), RefCOCO `AP75` to **`0.7213`**, and RefCOCO `mAP50:95` to **`0.6293`** (+10.0%) with zero latency penalty (`66.6s` vs `68.6s` for 300 val images).
+### External GUI (`ScreenSpot`, 300 Pairs, Leak-Free) & Document OCR (`FUNSD Test`, 200 Pairs)
+
+| Run | ScreenSpot `AP50` | ScreenSpot `AP75` | ScreenSpot `mAP50:95` | ScreenSpot `P@50 / R@50` | FUNSD `AP50` | FUNSD `AP75` | FUNSD `mAP50:95` | FUNSD `R@50` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `v7` *(zero-shot GUI/OCR)* | **`0.2481`** | `0.0404` | `0.0874` | `0.278 / 0.367` | `0.0110` | `0.0099` | `0.0102` | `0.021` |
+| **`v8` (`+WaveUI +FUNSD Omni`)** | `0.2372` | **`0.0626`** *(+55%)* | **`0.0981`** | **`0.334 / 0.393`** | **`0.6838`** *(62×!)* | **`0.3785`** *(38×!)* | **`0.3791`** | **`0.775`** |
+
+- **Zero-Shot Open-Vocabulary, Multilingual UI/OCR & Night Generalization (`v3`–`v8`):**
+  Cleanly localizes unseen categories, complex referring expressions, dark night CCTV scenes, and tiny multilingual enterprise desktop/web UI text (`"helmet"`, `"safety vest"`, `"license plate"`, `"petrol ofisi logo"`, `"renault logo"`, `"pump nozzle"`, `"google logo"`, `"search bar"`, `"person who is standing"`, and zero-shot Turkish ERP labels like `"Dosya Bilgileri"`, `"Hasar v2"`, `"SORUMLU :"` at `1280×1280` in `~0.8–0.9s`) while suppressing absent zero-shot queries (`"beach ball"` on construction scene → `presence_prob = 0.002`, `0` detections). **`v8`** achieved **62×** higher document OCR `AP50` (`0.0110 → 0.6838`), **+55%** tighter ScreenSpot `AP75`, and set new highs on RefCOCO (`AP50 = 0.8646`, `mAP50:95 = 0.6387`, `R@50 = 0.896`) while cutting COCO `negFP` by **-33%** (`0.094 → 0.062`).
 
 ---
 
@@ -64,12 +77,12 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
 - `backbone.py` — `Qwen35BackboneExtractor` + `LoRALinear` + attention/ViT hooks
 - `head.py` — `AttentionCenterNetHead` (`centernet` & `ltrb` modes), `RoIBoxRefiner` (single-pass & 2× Cascade), `SpatialBackboneAdapter`, `RGBStride8Stem`, `PresenceGate`, `AttentionChannelSelector`
 - `losses.py` — Adaptive Gaussian heatmap, CenterNet `(wh, off)` & FCOS-style `(l, t, r, b)` adaptive interior targets/losses, `RoIRefinerLoss` (Cascade), `decode_centernet`, `decode_ltrb`
-- `dataset.py` — Multi-object COCO + leak-free RefCOCO/RefCOCO+/RefCOCOg (`MixedGroundingDataset`), negative-query sampling, `--holdout-categories`, and `apply_grounding_augmentation` (night/photometric jitter + direction-safe horizontal flip)
+- `dataset.py` — Multi-object COCO, leak-free RefCOCO/+/g, `WaveUiGroundingDataset` (lazy row-group cache, `screenspot`-excluded), `FunsdWordGroundingDataset`, `ScreenSpotDataset`, `CustomJsonlGroundingDataset`, `MultiSourceGroundingDataset`, and `apply_grounding_augmentation`
 - `metrics.py` — `AP50`, `AP75`, `mAP50:95`, `Prec@50 / Rec@50`, `neg_fp_rate`
 - `viz.py` — 3-panel prediction visualizations & 2×2 training curve dashboard (dual COCO + RefCOCO curves)
-- `train.py` — Training & evaluation loop with atomic mid-epoch checkpointing (`--save-every`), deterministic `--resume`, and graceful `SIGTERM` pause
+- `train.py` — Training & evaluation loop with atomic mid-epoch checkpointing (`--save-every`), deterministic `--resume`, `--eval-only`, and graceful `SIGTERM` pause
 - `infer.py` — Single-image CLI inference
-- `app.py` & `ui.html` — Interactive local web UI (drag-drop / `Ctrl+V` upload, live score slider, per-layer Qwen3.5 attention explorer, CenterNet heatmap)
+- `app.py` & `ui.html` — Interactive local web UI (drag-drop / `Ctrl+V` upload, live score slider, dynamic `512–1280px` resolution budget selector, per-layer Qwen3.5 attention explorer, CenterNet heatmap)
 - `test_components.py` — Component unit tests
 
 ---
@@ -95,6 +108,19 @@ Expected datasets:
                         local_dir=f'./data/refcoco_annotations/{name}')
   "
   ```
+- **GUI & Document OCR datasets (`v8` Omni-Grounding, optional — ~4.0 GB total):**
+  - `agentsea/wave-ui` (`3.4 GB`, 56 train shards, Web/Desktop/Mobile UI + screen OCR; `source=='screenspot'` automatically excluded)
+  - `nielsr/funsd-layoutlmv3` (`35 MB`, scanned document word/phrase boxes)
+  - `rootsautomation/ScreenSpot` (`602 MB`, external leak-free GUI evaluation benchmark)
+  ```bash
+  python -c "
+  from huggingface_hub import snapshot_download
+  snapshot_download('nielsr/funsd-layoutlmv3', repo_type='dataset', allow_patterns=['*.parquet', '**/*.parquet'], local_dir='./data/funsd')
+  snapshot_download('rootsautomation/ScreenSpot', repo_type='dataset', allow_patterns=['data/*.parquet'], local_dir='./data/screenspot')
+  snapshot_download('agentsea/wave-ui', repo_type='dataset', allow_patterns=['data/*.parquet'], local_dir='./data/wave_ui')
+  "
+  ```
+- **Custom User-Labeled Dataset (`--custom-train`):** Drop in any `.jsonl` file where each line is `{"image": "imgs/001.jpg", "query": "car headlight", "boxes": [[x1, y1, x2, y2], ...]}` (pixel or normalized `[0, 1]` coordinates auto-detected; `"boxes": []` acts as an explicit negative sample).
 
 ### 2. Component Unit Test
 ```bash
@@ -264,10 +290,44 @@ python -u train.py \
   --output-dir runs/qwen35_centernet_v7_ltrb_cascade
 ```
 
+**Stage 7 (`v8` — Omni-Grounding: 35% COCO + 25% RefCOCO/+/g + 28% Wave-UI + 12% FUNSD, warm-started from `v7`):**
+```bash
+python -u train.py \
+  --feature-mode full \
+  --spatial-backbone convnext_tiny.dinov3_lvd1689m \
+  --use-lora --lora-layers 7 11 15 19 --lora-rank 16 --lora-alpha 32 --lora-dropout 0.05 \
+  --init-head runs/qwen35_centernet_v7_ltrb_cascade/best.pt --init-lora \
+  --box-mode ltrb --interior-box-frac 0.50 --interior-max-radius 3 --giou-weight 3.5 \
+  --use-roi-refiner --roi-iters 2 --roi-context-scale 1.25 --roi-score-alpha 0.35 --roi-top-k 48 \
+  --roi-loss-weight 1.0 --roi-jitter-per-gt 3 \
+  --augment --prompt-diversity \
+  --min-pixels 262144 --max-pixels 589824 \
+  --neg-query-prob 0.25 --neg-loss-norm 4.0 \
+  --refcoco-train \
+    ./data/refcoco_annotations/refcoco/data/train-*.parquet \
+    ./data/refcoco_annotations/refcocoplus/data/train-*.parquet \
+    ./data/refcoco_annotations/refcocog/data/train-*.parquet \
+  --refcoco-val \
+    ./data/refcoco_annotations/refcoco/data/validation-*.parquet \
+    ./data/refcoco_annotations/refcocoplus/data/validation-*.parquet \
+    ./data/refcoco_annotations/refcocog/data/validation-*.parquet \
+  --refcoco-mix-prob 0.25 --max-refcoco-val 300 \
+  --waveui-train "./data/wave_ui/data/train-*.parquet" --waveui-weight 0.28 \
+  --funsd-train "./data/funsd/funsd/train-*.parquet" --funsd-weight 0.12 \
+  --gui-val "./data/screenspot/data/*.parquet" --max-gui-val 300 \
+  --funsd-val "./data/funsd/funsd/test-*.parquet" --max-funsd-val 200 \
+  --max-train-samples 6000 --resample-each-epoch --max-val-samples 300 \
+  --epochs 4 --grad-accum 4 --warmup-steps 100 \
+  --lr 1.2e-4 --lora-lr 3e-5 --save-every 1000 \
+  --log-every 50 --vis-samples 6 --seed 42 \
+  --output-dir runs/qwen35_centernet_v8_omni_gui_ocr
+# Optional: append `--custom-train ./data/my_custom.jsonl --custom-weight 0.10` for custom labeled data
+```
+
 ### 4. CLI Inference
 ```bash
 python infer.py \
-  --checkpoint runs/qwen35_centernet_v7_ltrb_cascade/best.pt \
+  --checkpoint runs/qwen35_centernet_v8_omni_gui_ocr/best.pt \
   --image path/to/image.jpg \
   --query "person who is standing" \
   --score-thresh 0.25 \

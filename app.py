@@ -31,7 +31,7 @@ BASE_DIR = Path(__file__).resolve().parent
 RUNS_DIR = BASE_DIR / "runs"
 UI_HTML_PATH = BASE_DIR / "ui.html"
 
-DEFAULT_CHECKPOINT = "runs/qwen35_centernet_v7_ltrb_cascade/best.pt"
+DEFAULT_CHECKPOINT = "runs/qwen35_centernet_v8_omni_gui_ocr/best.pt"
 
 app = FastAPI(title="Qwen3.5 Attention-Guided CenterNet UI")
 
@@ -163,14 +163,21 @@ class ModelManager:
         }
         print(f"[UI] Loaded {ckpt_rel} in {self.meta['load_sec']}s (use_lora={use_lora})", flush=True)
 
-    def predict(self, image: Image.Image, query: str, ckpt_rel: str, nms_iou: float) -> Dict[str, Any]:
+    def predict(
+        self,
+        image: Image.Image,
+        query: str,
+        ckpt_rel: str,
+        nms_iou: float,
+        max_pixels: Optional[int] = None,
+    ) -> Dict[str, Any]:
         with self._lock:
             self.ensure_loaded(ckpt_rel)
             assert self.backbone is not None and self.head is not None
 
             t0 = time.time()
             with torch.no_grad():
-                feats = self.backbone.extract(image, query, enable_grad=False)
+                feats = self.backbone.extract(image, query, enable_grad=False, max_pixels=max_pixels)
                 preds = self.head(
                     attn_map=feats.attn_map,
                     llm_vis=feats.llm_vis,
@@ -272,6 +279,7 @@ class PredictRequest(BaseModel):
     query: str
     checkpoint: Optional[str] = None
     nms_iou: float = 0.65
+    max_pixels: Optional[int] = None
 
 
 @app.on_event("startup")
@@ -318,7 +326,7 @@ def api_predict(req: PredictRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Geçersiz görüntü: {exc}") from exc
 
     try:
-        return manager.predict(image, query, ckpt_rel, nms_iou=req.nms_iou)
+        return manager.predict(image, query, ckpt_rel, nms_iou=req.nms_iou, max_pixels=req.max_pixels)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
