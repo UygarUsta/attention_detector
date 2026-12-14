@@ -31,7 +31,7 @@ BASE_DIR = Path(__file__).resolve().parent
 RUNS_DIR = BASE_DIR / "runs"
 UI_HTML_PATH = BASE_DIR / "ui.html"
 
-DEFAULT_CHECKPOINT = "runs/qwen35_centernet_v8_omni_gui_ocr/best.pt"
+DEFAULT_CHECKPOINT = "runs/qwen35_centernet_v8_omni_gui_ocr/best_fp16.pt"
 
 app = FastAPI(title="Qwen3.5 Attention-Guided CenterNet UI")
 
@@ -39,7 +39,7 @@ app = FastAPI(title="Qwen3.5 Attention-Guided CenterNet UI")
 def discover_checkpoints() -> List[str]:
     ckpts: List[str] = []
     if RUNS_DIR.exists():
-        for p in sorted(RUNS_DIR.glob("**/best.pt")):
+        for p in sorted(RUNS_DIR.glob("**/best*.pt")):
             ckpts.append(str(p.relative_to(BASE_DIR)).replace("\\", "/"))
     if DEFAULT_CHECKPOINT in ckpts:
         ckpts.remove(DEFAULT_CHECKPOINT)
@@ -270,6 +270,32 @@ class ModelManager:
                 "model_meta": self.meta,
             }
 
+    def chat(
+        self,
+        prompt: str,
+        image: Optional[Image.Image],
+        history: List[Dict[str, str]],
+        ckpt_rel: str,
+        max_new_tokens: int = 256,
+        temperature: float = 0.0,
+        max_pixels: Optional[int] = None,
+        enable_thinking: bool = False,
+        disable_lora: bool = True,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            self.ensure_loaded(ckpt_rel)
+            assert self.backbone is not None
+            return self.backbone.generate_chat(
+                prompt=prompt,
+                image=image,
+                history=history,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                max_pixels=max_pixels,
+                enable_thinking=enable_thinking,
+                disable_lora=disable_lora,
+            )
+
 
 manager = ModelManager()
 
@@ -280,6 +306,18 @@ class PredictRequest(BaseModel):
     checkpoint: Optional[str] = None
     nms_iou: float = 0.65
     max_pixels: Optional[int] = None
+
+
+class ChatRequest(BaseModel):
+    prompt: str
+    image_b64: Optional[str] = None
+    history: List[Dict[str, str]] = []
+    checkpoint: Optional[str] = None
+    max_new_tokens: int = 256
+    temperature: float = 0.0
+    max_pixels: Optional[int] = None
+    enable_thinking: bool = False
+    disable_lora: bool = True
 
 
 @app.on_event("startup")
@@ -331,6 +369,41 @@ def api_predict(req: PredictRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Tahmin hatası: {exc}") from exc
+
+
+@app.post("/api/chat")
+def api_chat(req: ChatRequest) -> Dict[str, Any]:
+    prompt = req.prompt.strip()
+    if not prompt:
+        raise HTTPException(status_code=400, detail="Mesaj boş olamaz.")
+
+    ckpts = discover_checkpoints()
+    ckpt_rel = req.checkpoint or (ckpts[0] if ckpts else DEFAULT_CHECKPOINT)
+
+    image: Optional[Image.Image] = None
+    if req.image_b64:
+        raw = req.image_b64
+        if "," in raw:
+            raw = raw.split(",", 1)[1]
+        try:
+            image = Image.open(io.BytesIO(base64.b64decode(raw))).convert("RGB")
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Geçersiz görüntü: {exc}") from exc
+
+    try:
+        return manager.chat(
+            prompt=prompt,
+            image=image,
+            history=req.history,
+            ckpt_rel=ckpt_rel,
+            max_new_tokens=req.max_new_tokens,
+            temperature=req.temperature,
+            max_pixels=req.max_pixels,
+            enable_thinking=req.enable_thinking,
+            disable_lora=req.disable_lora,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Sohbet hatası: {exc}") from exc
 
 
 if __name__ == "__main__":

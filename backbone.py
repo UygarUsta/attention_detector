@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import math
 import os
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+import time
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 if "HF_HOME" not in os.environ and Path("/mnt/d/huggingface_cache/hub").exists():
     os.environ["HF_HOME"] = "/mnt/d/huggingface_cache"
@@ -41,6 +43,7 @@ class LoRALinear(nn.Module):
         self.alpha = float(alpha)
         self.scaling = self.alpha / float(self.rank)
         self.drop = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
+        self.enabled: bool = True
 
         device = base.weight.device
         self.lora_A = nn.Parameter(torch.empty((self.rank, base.in_features), device=device, dtype=torch.float32))
@@ -49,6 +52,8 @@ class LoRALinear(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         out = self.base(x)
+        if not self.enabled:
+            return out
         delta = F.linear(F.linear(self.drop(x).float(), self.lora_A), self.lora_B) * self.scaling
         return out + delta.to(out.dtype)
 
@@ -185,6 +190,7 @@ class Qwen35BackboneExtractor(nn.Module):
 
         self._attn_cache: Dict[int, torch.Tensor] = {}
         self._vit_pre_cache: Optional[torch.Tensor] = None
+        self._capture_enabled: bool = True
         self._hooks: List[torch.utils.hooks.RemovableHandle] = []
         self._register_hooks()
 
@@ -238,6 +244,8 @@ class Qwen35BackboneExtractor(nn.Module):
         for idx in self.attn_layers:
             def _make_hook(layer_idx: int):
                 def _hook(module, inp, out):
+                    if not self._capture_enabled:
+                        return
                     # Keep autograd graph intact when LoRA is training so GIoU/Focal gradients
                     # flow directly into q_proj/k_proj attention scores.
                     if isinstance(out, tuple) and len(out) >= 2 and out[1] is not None:
@@ -247,10 +255,128 @@ class Qwen35BackboneExtractor(nn.Module):
             self._hooks.append(lm.layers[idx].self_attn.register_forward_hook(_make_hook(idx)))
 
         def _vis_hook(module, inp, out):
+            if not self._capture_enabled:
+                return
             # Vision encoder stays frozen; always detach pre-merge stride-16 features.
             self._vit_pre_cache = out.last_hidden_state.detach()
 
         self._hooks.append(self.model.model.visual.register_forward_hook(_vis_hook))
+
+    @contextmanager
+    def chat_mode(self, disable_lora: bool = True):
+        """Temporarily silence grounding hooks, bypass LoRA, and use fast SDPA for classic LLM/VLM generation."""
+        prev_capture = self._capture_enabled
+        prev_lora_states = {k: m.enabled for k, m in self.lora_modules.items()}
+        text_cfg = getattr(self.model.config, "text_config", None)
+        prev_attn_impl = getattr(text_cfg, "_attn_implementation", None) if text_cfg is not None else None
+        try:
+            self._capture_enabled = False
+            self._attn_cache.clear()
+            self._vit_pre_cache = None
+            if disable_lora:
+                for m in self.lora_modules.values():
+                    m.enabled = False
+            if text_cfg is not None and prev_attn_impl is not None:
+                text_cfg._attn_implementation = "sdpa"
+            yield
+        finally:
+            self._capture_enabled = prev_capture
+            for k, en in prev_lora_states.items():
+                self.lora_modules[k].enabled = en
+            if text_cfg is not None and prev_attn_impl is not None:
+                text_cfg._attn_implementation = prev_attn_impl
+
+    @torch.no_grad()
+    def generate_chat(
+        self,
+        prompt: str,
+        image: Optional[Image.Image] = None,
+        history: Optional[List[Dict[str, str]]] = None,
+        max_new_tokens: int = 256,
+        temperature: float = 0.0,
+        max_pixels: Optional[int] = None,
+        enable_thinking: bool = False,
+        disable_lora: bool = True,
+    ) -> Dict[str, Any]:
+        """Run classic Qwen3.5-2B VLM/LLM generation reusing the exact same loaded weights (zero extra VRAM)."""
+        t0 = time.time()
+        messages: List[Dict[str, Any]] = []
+        image_attached = False
+
+        for turn in (history or []):
+            role = str(turn.get("role", "user"))
+            text = str(turn.get("content", "")).strip()
+            if not text or role not in {"user", "assistant", "system"}:
+                continue
+            if role == "user" and image is not None and not image_attached:
+                messages.append(
+                    {"role": "user", "content": [{"type": "image", "image": image}, {"type": "text", "text": text}]}
+                )
+                image_attached = True
+            else:
+                messages.append({"role": role, "content": [{"type": "text", "text": text}]})
+
+        if image is not None and not image_attached:
+            messages.append(
+                {"role": "user", "content": [{"type": "image", "image": image}, {"type": "text", "text": prompt}]}
+            )
+        else:
+            messages.append({"role": "user", "content": [{"type": "text", "text": prompt}]})
+
+        try:
+            chat_text = self.processor.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=enable_thinking,
+            )
+        except TypeError:
+            chat_text = self.processor.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+
+        if image is not None:
+            longest_edge = int(max_pixels) if max_pixels is not None else self.max_pixels
+            shortest_edge = min(self.min_pixels, longest_edge)
+            inputs = self.processor(
+                text=[chat_text],
+                images=[image],
+                return_tensors="pt",
+                size={"shortest_edge": shortest_edge, "longest_edge": longest_edge},
+            )
+        else:
+            inputs = self.processor(text=[chat_text], return_tensors="pt")
+
+        inputs = {k: v.to(self.device_str) if torch.is_tensor(v) else v for k, v in inputs.items()}
+        prompt_len = int(inputs["input_ids"].shape[1])
+
+        gen_kwargs: Dict[str, Any] = {
+            "max_new_tokens": max(1, min(1024, int(max_new_tokens))),
+            "do_sample": bool(temperature > 0.0),
+            "use_cache": True,
+        }
+        if temperature > 0.0:
+            gen_kwargs["temperature"] = float(temperature)
+            gen_kwargs["top_p"] = 0.9
+
+        with self.chat_mode(disable_lora=disable_lora):
+            out_ids = self.model.generate(**inputs, **gen_kwargs)
+
+        new_ids = out_ids[0, prompt_len:]
+        reply = self.processor.tokenizer.decode(new_ids, skip_special_tokens=True).strip()
+        dt_ms = round((time.time() - t0) * 1000.0, 1)
+        n_tok = int(new_ids.numel())
+        tps = round(n_tok / max(dt_ms / 1000.0, 1e-6), 1)
+        return {
+            "reply": reply,
+            "tokens": n_tok,
+            "latency_ms": dt_ms,
+            "tokens_per_sec": tps,
+            "lora_disabled": bool(disable_lora),
+            "with_image": image is not None,
+        }
 
     def channel_names(self) -> List[str]:
         names: List[str] = []

@@ -30,6 +30,7 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
      - Multi-source training (`MultiSourceGroundingDataset`) mixing `35% COCO + 25% RefCOCO/+/g + 28% Wave-UI (62.5k leak-free UI+OCR, screenspot excluded) + 12% FUNSD (6.1k document word/phrase OCR)` + drop-in `--custom-train` JSONL support.
      - Automatically disables horizontal flip on GUI/OCR screenshots so text is never mirrored.
      - Live Web UI **Resolution Budget Selector** (`512×512`, `768×768`, `1024×1024`, `1280×1280` `max_pixels`, zero model reload) unlocks pinpoint localization of tiny `10px` multilingual desktop/ERP UI labels in `<1s`.
+     - **Zero-Extra-VRAM Classic Qwen3.5-2B Chat (`backbone.chat_mode` / `generate_chat` / `POST /api/chat`):** Temporarily bypasses LoRA (`LoRALinear.enabled = False`), silences grounding hooks, and switches LLM attention to fast `sdpa` + KV-cache so the exact same loaded `Qwen/Qwen3.5-2B` instance in GPU memory handles native VLM/LLM conversation with **0 MB extra VRAM**.
    - Optional lightweight **LoRA** (`LoRALinear`, `r=16`, `alpha=32`, `0.72M` params) on `q_proj, k_proj, v_proj` of `L7, L11, L15, L19` so CenterNet + GIoU gradients directly sharpen prefill attention peaks while keeping Vision Encoder + `L0–L6` frozen.
    - Supports 3 ablation modes (`--feature-mode`): `full`, `attn_plus_vit`, `attn_only`.
 
@@ -82,8 +83,18 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
 - `viz.py` — 3-panel prediction visualizations & 2×2 training curve dashboard (dual COCO + RefCOCO curves)
 - `train.py` — Training & evaluation loop with atomic mid-epoch checkpointing (`--save-every`), deterministic `--resume`, `--eval-only`, and graceful `SIGTERM` pause
 - `infer.py` — Single-image CLI inference
-- `app.py` & `ui.html` — Interactive local web UI (drag-drop / `Ctrl+V` upload, live score slider, dynamic `512–1280px` resolution budget selector, per-layer Qwen3.5 attention explorer, CenterNet heatmap)
+- `app.py` & `ui.html` — Interactive local web UI (drag-drop / `Ctrl+V` upload, live score slider, dynamic `512–1280px` resolution budget selector, per-layer Qwen3.5 attention explorer, CenterNet heatmap, and zero-extra-VRAM classic Qwen3.5-2B VLM/LLM chat panel)
 - `test_components.py` — Component unit tests
+
+---
+
+## Pretrained Checkpoints
+
+Download the trained **`v8` Omni-Grounding** head + LoRA checkpoint (`50.5 MB` fp32 — base `Qwen/Qwen3.5-2B` and `convnext_tiny.dinov3_lvd1689m` load automatically from HuggingFace) from GitHub Releases:
+
+- **Release `v0.8.0`:** https://github.com/UygarUsta/attention_detector/releases/tag/v0.8.0
+
+Place the downloaded checkpoint at `runs/qwen35_centernet_v8_omni_gui_ocr/best.pt` and launch the Web UI or CLI inference directly.
 
 ---
 

@@ -426,6 +426,35 @@
           </tbody>
         </table>
       </div>
+
+      <!-- Classic Qwen3.5-2B VLM/LLM Chat Panel (Zero Extra VRAM) -->
+      <div class="card det-table-wrap">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+          <div>
+            <strong style="font-size:13.5px;">Klasik Qwen3.5-2B Sohbet (Aynı VRAM · 0 Ek Bellek)</strong>
+            <span class="small-note" id="chatStats" style="margin-left:8px;"></span>
+          </div>
+          <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; font-size:12px; color:var(--muted);">
+            <label style="display:flex; align-items:center; gap:5px; margin:0; cursor:pointer; color:var(--text);">
+              <input id="chatUseImg" type="checkbox" checked style="width:auto;" /> Yüklü görseli ekle
+            </label>
+            <label style="display:flex; align-items:center; gap:5px; margin:0; cursor:pointer; color:var(--text);">
+              <input id="chatDisableLora" type="checkbox" checked style="width:auto;" /> LoRA Kapalı (Saf Base)
+            </label>
+            <label style="display:flex; align-items:center; gap:5px; margin:0; cursor:pointer; color:var(--text);">
+              <input id="chatThinking" type="checkbox" style="width:auto;" /> Thinking
+            </label>
+            <button id="chatClearBtn" type="button" class="chip" style="padding:4px 10px;">Temizle</button>
+          </div>
+        </div>
+        <div id="chatLog" style="background:#0c111b; border:1px solid var(--border); border-radius:8px; padding:12px; min-height:110px; max-height:280px; overflow-y:auto; font-size:13px; line-height:1.5; margin-bottom:10px;">
+          <div class="small-note">Grounding ile aynı bellekteki Qwen3.5-2B'ye görselle ilgili soru sorabilir veya "Yüklü görseli ekle" işaretini kaldırıp klasik metin sohbeti yapabilirsin.</div>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <input id="chatInput" type="text" placeholder='örn. "Bu görüntüde neler var, kısaca anlat?" veya genel bir soru yaz...' style="flex:1;" />
+          <button id="chatSendBtn" class="btn" style="width:auto; padding:9px 18px;">Gönder</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -436,6 +465,7 @@
       lastResult: null,
       overlayImgs: {}, // key -> HTMLImageElement
       highlightIdx: -1,
+      chatHistory: [],
     };
 
     const ckptSelect = document.getElementById("ckptSelect");
@@ -761,6 +791,83 @@
         tbody.appendChild(tr);
       });
     }
+
+    const chatLog = document.getElementById("chatLog");
+    const chatInput = document.getElementById("chatInput");
+    const chatSendBtn = document.getElementById("chatSendBtn");
+    const chatClearBtn = document.getElementById("chatClearBtn");
+    const chatUseImg = document.getElementById("chatUseImg");
+    const chatDisableLora = document.getElementById("chatDisableLora");
+    const chatThinking = document.getElementById("chatThinking");
+    const chatStats = document.getElementById("chatStats");
+
+    function escapeHtml(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
+    }
+
+    function renderChat() {
+      if (!state.chatHistory.length) {
+        chatLog.innerHTML = '<div class="small-note">Grounding ile aynı bellekteki Qwen3.5-2B\'ye görselle ilgili soru sorabilir veya "Yüklü görseli ekle" işaretini kaldırıp klasik metin sohbeti yapabilirsin.</div>';
+        return;
+      }
+      chatLog.innerHTML = state.chatHistory.map((m) => {
+        const isUser = m.role === "user";
+        const badge = isUser ? '<strong style="color:#60a5fa;">Sen:</strong> ' : '<strong style="color:#22c55e;">Qwen3.5-2B:</strong> ';
+        return `<div style="margin-bottom:8px; padding:7px 10px; border-radius:7px; background:${isUser ? '#152036' : '#101b24'}; border:1px solid var(--border);">${badge}${escapeHtml(m.content)}</div>`;
+      }).join("");
+      chatLog.scrollTop = chatLog.scrollHeight;
+    }
+
+    async function sendChat() {
+      const prompt = chatInput.value.trim();
+      if (!prompt) return;
+      chatInput.value = "";
+      chatSendBtn.disabled = true;
+      chatSendBtn.textContent = "Yazıyor...";
+      const prevHist = state.chatHistory.slice();
+      state.chatHistory.push({ role: "user", content: prompt });
+      renderChat();
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompt,
+            image_b64: chatUseImg.checked ? state.imageB64 : null,
+            history: prevHist,
+            checkpoint: ckptSelect.value || null,
+            max_new_tokens: 320,
+            temperature: 0.2,
+            max_pixels: Number(resSelect.value) || null,
+            enable_thinking: chatThinking.checked,
+            disable_lora: chatDisableLora.checked,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Sohbet hatası");
+        state.chatHistory.push({ role: "assistant", content: data.reply || "(boş yanıt)" });
+        chatStats.textContent = `${data.tokens} token · ${data.latency_ms} ms (${data.tokens_per_sec} tok/s) · ${data.lora_disabled ? 'Saf Base' : 'LoRA Aktif'}`;
+        renderChat();
+      } catch (err) {
+        state.chatHistory.push({ role: "assistant", content: "Hata: " + (err.message || String(err)) });
+        renderChat();
+      } finally {
+        chatSendBtn.disabled = false;
+        chatSendBtn.textContent = "Gönder";
+        chatInput.focus();
+      }
+    }
+
+    chatSendBtn.addEventListener("click", sendChat);
+    chatInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !chatSendBtn.disabled) sendChat();
+    });
+    chatClearBtn.addEventListener("click", () => {
+      state.chatHistory = [];
+      chatStats.textContent = "";
+      renderChat();
+    });
 
     loadCheckpoints();
   </script>
