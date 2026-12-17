@@ -1,0 +1,1035 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Qwen3.5-2B Unified Tri-Mode Studio</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #111827;
+    --panel-2: #162033;
+    --border: #24324a;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --blue: #3b82f6;
+    --green: #10b981;
+    --amber: #f59e0b;
+    --rose: #f43f5e;
+    --violet: #8b5cf6;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    background: linear-gradient(90deg, #0f172a, #172554);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 20px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { margin: 0; font-size: 17px; font-weight: 800; letter-spacing: 0.2px; }
+  .brand .sub { font-size: 11.5px; color: #93c5fd; }
+  .telemetry { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pill {
+    font-size: 11.5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.75);
+    border: 1px solid var(--border);
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+  .pill.vram { border-color: #38bdf8; color: #bae6fd; font-weight: 600; }
+
+  .layout {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 310px 1fr;
+    min-height: 0;
+  }
+  @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+
+  aside {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    overflow-y: auto;
+  }
+  main {
+    padding: 16px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    overflow-y: auto;
+    min-width: 0;
+  }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .card-title {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.7px;
+    color: var(--muted);
+    font-weight: 700;
+    margin: 0 0 10px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .dropzone {
+    border: 2px dashed #334155;
+    border-radius: 10px;
+    padding: 16px 12px;
+    text-align: center;
+    cursor: pointer;
+    background: var(--panel-2);
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .dropzone:hover, .dropzone.dragover { border-color: var(--blue); background: rgba(59, 130, 246, 0.08); }
+  .dropzone p { margin: 4px 0 0 0; font-size: 12px; color: var(--muted); }
+
+  .thumbs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 10px; }
+  .thumb {
+    position: relative;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    background: #020617;
+    aspect-ratio: 4 / 3;
+  }
+  .thumb.primary { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb .tag {
+    position: absolute; left: 5px; top: 5px;
+    font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 6px;
+    background: rgba(15, 23, 42, 0.85); color: #93c5fd;
+  }
+  .thumb .del {
+    position: absolute; right: 5px; top: 5px;
+    width: 20px; height: 20px; border-radius: 50%; border: none;
+    background: rgba(244, 63, 94, 0.9); color: #fff; font-weight: 800; cursor: pointer;
+    line-height: 20px; padding: 0; font-size: 12px;
+  }
+
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 12px;
+  }
+  .tab-btn {
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--muted);
+    padding: 9px 15px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .tab-btn:hover { color: var(--text); border-color: #475569; }
+  .tab-btn.active { background: #1d4ed8; border-color: #3b82f6; color: #fff; box-shadow: 0 2px 10px rgba(37, 99, 235, 0.35); }
+  .tab-btn.active[data-tab="ground"] { background: #0f766e; border-color: #14b8a6; }
+  .tab-btn.active[data-tab="chat"] { background: #6d28d9; border-color: #8b5cf6; }
+  .tab-btn.active[data-tab="pipeline"] { background: linear-gradient(135deg, #1d4ed8, #0f766e); border-color: #38bdf8; }
+
+  .tab-pane { display: none; flex-direction: column; gap: 14px; }
+  .tab-pane.active { display: flex; }
+
+  label.lbl { display: block; font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 5px; }
+  input[type="text"], textarea, select {
+    width: 100%;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 9px 11px;
+    font-size: 13px;
+    font-family: inherit;
+    outline: none;
+  }
+  input[type="text"]:focus, textarea:focus, select:focus { border-color: var(--blue); }
+  textarea { resize: vertical; min-height: 68px; }
+
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  @media (max-width: 1180px) { .grid3 { grid-template-columns: 1fr; } }
+  @media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; } }
+
+  .btn {
+    border: none;
+    border-radius: 8px;
+    padding: 9px 16px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    color: #fff;
+    background: var(--blue);
+    transition: opacity 0.15s, transform 0.05s;
+  }
+  .btn:hover { opacity: 0.92; }
+  .btn:active { transform: translateY(1px); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn.green { background: #059669; }
+  .btn.violet { background: #7c3aed; }
+  .btn.amber { background: #d97706; }
+  .btn.ghost { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); }
+  .btn.sm { padding: 5px 10px; font-size: 11.5px; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: #cbd5e1;
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .chip:hover { border-color: var(--blue); color: #fff; }
+
+  /* Probability bars */
+  .prob-row { margin-bottom: 9px; }
+  .prob-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 3px; }
+  .prob-bar-bg { height: 10px; background: #0f172a; border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+  .prob-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #2563eb, #38bdf8); transition: width 0.25s; }
+  .prob-row.winner .prob-bar-fill { background: linear-gradient(90deg, #059669, #34d399); }
+  .prob-row.winner .prob-head { font-weight: 700; color: #6ee7b7; }
+
+  .banner {
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+  }
+  .banner.ok { background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.45); color: #a7f3d0; }
+  .banner.warn { background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.5); color: #fde68a; }
+
+  /* Grounding canvases */
+  .vis-box {
+    position: relative;
+    background: #020617;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    min-height: 220px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .vis-box canvas, .vis-box img.base-img {
+    max-width: 100%;
+    max-height: 400px;
+    display: block;
+    object-fit: contain;
+  }
+  .overlay-wrap { position: relative; display: inline-block; max-width: 100%; }
+  .overlay-wrap img.map-img {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    pointer-events: none; image-rendering: auto;
+  }
+
+  table.det-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.det-tbl th, table.det-tbl td { padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+  table.det-tbl th { color: var(--muted); font-weight: 600; }
+  table.det-tbl tbody tr:hover { background: rgba(59, 130, 246, 0.12); cursor: pointer; }
+
+  /* Chat */
+  .chat-log {
+    background: #080d1a;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+    min-height: 320px;
+    max-height: 480px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .msg {
+    max-width: 85%;
+    padding: 10px 13px;
+    border-radius: 10px;
+    font-size: 13.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .msg.user { align-self: flex-end; background: #1d4ed8; color: #fff; }
+  .msg.assistant { align-self: flex-start; background: var(--panel-2); border: 1px solid var(--border); color: var(--text); }
+  .msg .meta { font-size: 11px; color: #94a3b8; margin-top: 6px; }
+
+  .slider-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 150px; }
+  .slider-wrap .s-top { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  input[type="range"] { width: 100%; accent-color: var(--blue); }
+
+  .stage-box {
+    border-left: 3px solid var(--blue);
+    background: var(--panel-2);
+    border-radius: 8px;
+    padding: 12px 14px;
+  }
+  .stage-box.s2 { border-left-color: var(--violet); }
+  .stage-box.gr { border-left-color: var(--green); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div>
+      <h1>Qwen3.5-2B Unified Tri-Mode Studio</h1>
+      <div class="sub">System-1 Decision v4 · Omni-Grounding v8 · System-2 VLM/LLM Chat — Tek Omurga, Tek VRAM</div>
+    </div>
+  </div>
+  <div class="telemetry" id="telemetryBar">
+    <span class="pill"><span class="dot"></span> Yükleniyor...</span>
+  </div>
+</header>
+
+<div class="layout">
+  <!-- SHARED SIDEBAR -->
+  <aside>
+    <div class="card">
+      <div class="card-title">
+        <span>Paylaşılan Görseller</span>
+        <button class="btn ghost sm" onclick="clearImages()">Temizle</button>
+      </div>
+      <div class="dropzone" id="dropzone" onclick="document.getElementById('fileInput').click()">
+        <strong>Görsel Yükle / Sürükle / Ctrl+V</strong>
+        <p>Tek veya çoklu görsel (1–4 görsel: System-1 tümünü, Grounding &amp; Chat #1'i kullanır)</p>
+      </div>
+      <input type="file" id="fileInput" accept="image/*" multiple hidden />
+      <div class="thumbs" id="thumbGrid"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>Çözünürlük Bütçesi (max_pixels)</span></div>
+      <select id="globalPixels">
+        <option value="262144">512 × 512 (Hızlı)</option>
+        <option value="589824" selected>768 × 768 (Dengeli — Varsayılan)</option>
+        <option value="1048576">1024 × 1024 (Yüksek Detay)</option>
+        <option value="1638400">1280 × 1280 (Ultra — Küçük UI/OCR)</option>
+      </select>
+      <div style="font-size:11.5px;color:var(--muted);margin-top:8px;line-height:1.45;">
+        Üç mod da aynı <code>Qwen/Qwen3.5-2B</code> ağırlıklarını paylaşır:<br>
+        • <strong>System-1:</strong> 24L Decision LoRA açık<br>
+        • <strong>Grounding:</strong> 4L Grounding LoRA + DINOv3 açık<br>
+        • <strong>System-2:</strong> Tüm LoRA'lar kapalı (saf Qwen3.5)
+      </div>
+    </div>
+  </aside>
+
+  <!-- MAIN WORKSPACE -->
+  <main>
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="s1" onclick="switchTab('s1')">⚡ System-1 Karar (v4)</button>
+      <button class="tab-btn" data-tab="ground" onclick="switchTab('ground')">🎯 Omni-Grounding (v8)</button>
+      <button class="tab-btn" data-tab="chat" onclick="switchTab('chat')">💬 System-2 Sohbet (Qwen3.5)</button>
+      <button class="tab-btn" data-tab="pipeline" onclick="switchTab('pipeline')">🚀 Tri-Mode Pipeline</button>
+    </div>
+
+    <!-- ==================== TAB 1: SYSTEM-1 DECISION ==================== -->
+    <section class="tab-pane active" id="tab-s1">
+      <div class="card">
+        <div class="card-title">
+          <span>System-1 Tek Geçişli Kalibre Karar (v4 · 624 şıkka kadar)</span>
+          <div class="row" style="gap:6px;">
+            <button class="btn ghost sm" onclick="loadS1Preset('safety')">Örnek: İş Güvenliği</button>
+            <button class="btn ghost sm" onclick="loadS1Preset('router')">Örnek: Ajan Yönlendirme</button>
+            <button class="btn ghost sm" onclick="loadS1Preset('binary')">Örnek: Evet / Hayır</button>
+          </div>
+        </div>
+        <div class="grid2">
+          <div>
+            <label class="lbl">Soru (Question)</label>
+            <input type="text" id="s1Question" value="Which safety item is visible or relevant in this scene?" />
+            <label class="lbl" style="margin-top:10px;">Opsiyonel Bağlam / Durum (State / Context)</label>
+            <textarea id="s1Context" placeholder="Metin bağlamı (opsiyonel — görselle birlikte veya saf metin olarak kullanılabilir)"></textarea>
+          </div>
+          <div>
+            <label class="lbl">Seçenekler (Her satıra 1 şık)</label>
+            <textarea id="s1Choices" style="min-height:132px;">Safety helmet
+High-visibility vest
+Car / vehicle
+None of the above</textarea>
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px;justify-content:space-between;">
+          <div class="row" style="gap:14px;">
+            <label style="font-size:12.5px;display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="s1Perms2" checked />
+              <strong>--perms 2</strong> (şık sırası ortalama · en yüksek doğruluk &amp; ECE)
+            </label>
+            <div class="slider-wrap" style="min-width:130px;">
+              <div class="s-top"><span>Escalate Güven &lt;</span><span id="s1ConfVal">0.55</span></div>
+              <input type="range" id="s1Conf" min="0.2" max="0.95" step="0.05" value="0.55" oninput="document.getElementById('s1ConfVal').textContent=this.value" />
+            </div>
+            <div class="slider-wrap" style="min-width:130px;">
+              <div class="s-top"><span>Escalate Entropi &ge;</span><span id="s1EntVal">0.65</span></div>
+              <input type="range" id="s1Ent" min="0.2" max="0.95" step="0.05" value="0.65" oninput="document.getElementById('s1EntVal').textContent=this.value" />
+            </div>
+          </div>
+          <button class="btn" id="btnRunS1" onclick="runSystem1()">⚡ Karar Ver</button>
+        </div>
+      </div>
+
+      <div class="card" id="s1ResultCard" style="display:none;">
+        <div class="card-title">
+          <span>System-1 Çıktısı</span>
+          <div class="row" id="s1Pills" style="gap:6px;"></div>
+        </div>
+        <div id="s1EscalationBanner" style="margin-bottom:14px;"></div>
+        <div id="s1ProbBars"></div>
+        <div class="row" style="margin-top:14px;">
+          <button class="btn violet sm" onclick="escalateS1ToChat()">💬 System-2 Sohbette Doğrula</button>
+          <button class="btn green sm" onclick="groundS1Winner()">🎯 Kazananı Omni-Grounding ile Bul</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: OMNI-GROUNDING ==================== -->
+    <section class="tab-pane" id="tab-ground">
+      <div class="card">
+        <div class="card-title"><span>Omni-Grounding v8 (Doğal Sahne + RefCOCO + GUI + OCR)</span></div>
+        <div class="row">
+          <input type="text" id="gQuery" placeholder="Aranacak nesne, ifade veya UI metni (örn: helmet, white car, search bar, Dosya Bilgileri)" style="flex:1;min-width:240px;" onkeydown="if(event.key==='Enter') runGrounding()" />
+          <button class="btn green" id="btnRunGround" onclick="runGrounding()">🎯 Tespit Et</button>
+        </div>
+        <div class="chips">
+          <span class="chip" onclick="setGQuery('person')">person</span>
+          <span class="chip" onclick="setGQuery('car')">car</span>
+          <span class="chip" onclick="setGQuery('white car')">white car</span>
+          <span class="chip" onclick="setGQuery('helmet')">helmet</span>
+          <span class="chip" onclick="setGQuery('safety vest')">safety vest</span>
+          <span class="chip" onclick="setGQuery('license plate')">license plate</span>
+          <span class="chip" onclick="setGQuery('search bar')">search bar</span>
+          <span class="chip" onclick="setGQuery('google logo')">google logo</span>
+          <span class="chip" onclick="setGQuery('Dosya Bilgileri')">Dosya Bilgileri</span>
+        </div>
+        <div class="row" style="margin-top:12px;gap:18px;">
+          <div class="slider-wrap">
+            <div class="s-top"><span>Score Eşiği (anlık)</span><strong id="gThreshVal">0.25</strong></div>
+            <input type="range" id="gThresh" min="0.05" max="0.90" step="0.01" value="0.25" oninput="document.getElementById('gThreshVal').textContent=Number(this.value).toFixed(2); renderGroundingBoxes();" />
+          </div>
+          <div class="slider-wrap">
+            <div class="s-top"><span>NMS IoU</span><strong id="gNmsVal">0.65</strong></div>
+            <input type="range" id="gNms" min="0.20" max="0.95" step="0.05" value="0.65" oninput="document.getElementById('gNmsVal').textContent=Number(this.value).toFixed(2)" />
+          </div>
+          <div class="slider-wrap">
+            <div class="s-top"><span>Heatmap Opaklık (anlık)</span><strong id="gAlphaVal">0.55</strong></div>
+            <input type="range" id="gAlpha" min="0.0" max="1.0" step="0.05" value="0.55" oninput="document.getElementById('gAlphaVal').textContent=Number(this.value).toFixed(2); updateMapOpacity();" />
+          </div>
+        </div>
+      </div>
+
+      <div id="gResultWrap" style="display:none;flex-direction:column;gap:12px;">
+        <div class="row" id="gStatsBar" style="gap:8px;"></div>
+        <div class="grid3">
+          <div class="card">
+            <div class="card-title"><span>1. Bounding Box Tahminleri</span><span id="gBoxCount">0 kutu</span></div>
+            <div class="vis-box"><canvas id="gCanvas"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-title">
+              <span>2. Qwen3.5 Attention</span>
+              <select id="gAttnLayer" style="width:auto;padding:3px 8px;font-size:11.5px;" onchange="updateAttnLayer()"></select>
+            </div>
+            <div class="vis-box">
+              <div class="overlay-wrap">
+                <img class="base-img" id="gAttnBase" />
+                <img class="map-img" id="gAttnOverlay" style="opacity:0.55;" />
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title">
+              <span>3. CenterNet Heatmap</span>
+              <select id="gHmMode" style="width:auto;padding:3px 8px;font-size:11.5px;" onchange="updateHmMode()">
+                <option value="center_hm">Center Heatmap (0–1)</option>
+                <option value="attn_prior">Attention Prior</option>
+              </select>
+            </div>
+            <div class="vis-box">
+              <div class="overlay-wrap">
+                <img class="base-img" id="gHmBase" />
+                <img class="map-img" id="gHmOverlay" style="opacity:0.55;" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Tespit Listesi (Üzerine gelerek vurgula)</span>
+            <button class="btn violet sm" onclick="askChatAboutGrounding()">💬 Bu Sonucu System-2'ye Sor</button>
+          </div>
+          <table class="det-tbl">
+            <thead><tr><th>#</th><th>Skor</th><th>x1, y1, x2, y2 (px)</th><th>Genişlik × Yükseklik</th></tr></thead>
+            <tbody id="gDetBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: SYSTEM-2 CHAT ==================== -->
+    <section class="tab-pane" id="tab-chat">
+      <div class="card">
+        <div class="card-title">
+          <span>System-2 Klasik VLM / LLM Sohbet (Saf Qwen3.5-2B · Tüm LoRA'lar Kapalı)</span>
+          <button class="btn ghost sm" onclick="clearChat()">Sohbeti Temizle</button>
+        </div>
+        <div class="chat-log" id="chatLog">
+          <div class="msg assistant">Merhaba! Sol panelden görsel yükleyip görsel hakkında sorular sorabilir veya doğrudan metin sohbeti yapabilirsin. Bu modda hem Grounding hem Decision LoRA'ları tamamen devre dışı bırakılır (0 MB ekstra VRAM).</div>
+        </div>
+        <div class="row" style="margin-top:10px;">
+          <input type="text" id="chatInput" placeholder="Mesajını yaz ve Enter'a bas..." style="flex:1;" onkeydown="if(event.key==='Enter' && !event.shiftKey) { event.preventDefault(); sendChat(); }" />
+          <button class="btn violet" id="btnSendChat" onclick="sendChat()">💬 Gönder</button>
+        </div>
+        <div class="row" style="margin-top:10px;gap:16px;">
+          <label style="font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="chatAttachImg" checked /> #1 Görseli sohbete ekle
+          </label>
+          <label style="font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="chatThinking" /> Thinking modu (enable_thinking)
+          </label>
+          <div class="slider-wrap" style="min-width:130px;">
+            <div class="s-top"><span>Max Token</span><span id="chatTokVal">384</span></div>
+            <input type="range" id="chatMaxTok" min="64" max="1024" step="64" value="384" oninput="document.getElementById('chatTokVal').textContent=this.value" />
+          </div>
+          <div class="slider-wrap" style="min-width:120px;">
+            <div class="s-top"><span>Temp</span><span id="chatTempVal">0.0</span></div>
+            <input type="range" id="chatTemp" min="0.0" max="1.0" step="0.1" value="0.0" oninput="document.getElementById('chatTempVal').textContent=Number(this.value).toFixed(1)" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: TRI-MODE PIPELINE ==================== -->
+    <section class="tab-pane" id="tab-pipeline">
+      <div class="card">
+        <div class="card-title"><span>🚀 Akıllı 3-Modlu Ajan Hattı: System-1 → Omni-Grounding → System-2</span></div>
+        <div class="grid2">
+          <div>
+            <label class="lbl">Soru / Karar Görevi</label>
+            <input type="text" id="triQuestion" value="Which object is the main focus of this image?" />
+            <label class="lbl" style="margin-top:8px;">Bağlam (opsiyonel)</label>
+            <input type="text" id="triContext" placeholder="Ek bağlam veya kural (opsiyonel)" />
+            <label class="lbl" style="margin-top:8px;">Özel Grounding Sorgusu (boşsa System-1 kazananı aranır)</label>
+            <input type="text" id="triGroundQ" placeholder="Boş bırak → System-1 kazananı otomatik kutulanır" />
+          </div>
+          <div>
+            <label class="lbl">System-1 Seçenekleri (her satırda 1 şık)</label>
+            <textarea id="triChoices" style="min-height:132px;">person
+car
+helmet
+license plate
+none</textarea>
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px;justify-content:space-between;">
+          <div class="row" style="gap:14px;">
+            <label style="font-size:12px;display:flex;align-items:center;gap:5px;"><input type="checkbox" id="triAutoGround" checked /> Kazananı Ground et</label>
+            <label style="font-size:12px;display:flex;align-items:center;gap:5px;"><input type="checkbox" id="triAutoS2" checked /> Belirsizse System-2'ye yükselt</label>
+            <label style="font-size:12px;display:flex;align-items:center;gap:5px;"><input type="checkbox" id="triForceS2" /> System-2'yi her zaman çalıştır</label>
+            <label style="font-size:12px;display:flex;align-items:center;gap:5px;"><input type="checkbox" id="triPerms2" checked /> --perms 2</label>
+          </div>
+          <button class="btn" id="btnRunTri" onclick="runTriPipeline()">🚀 3-Modlu Hattı Çalıştır</button>
+        </div>
+      </div>
+
+      <div id="triOutput" style="display:none;flex-direction:column;gap:12px;"></div>
+    </section>
+  </main>
+</div>
+
+<script>
+const state = {
+  files: [],        // [{file, url, name}]
+  lastS1: null,
+  lastGround: null,
+  highlightIdx: -1,
+  chatHistory: [],
+};
+
+// -------------------- Status Telemetry --------------------
+async function refreshStatus() {
+  try {
+    const r = await fetch('/api/status');
+    const d = await r.json();
+    const vram = d.vram || { allocated_gb: d.vram_allocated_gb, total_gb: d.vram_total_gb };
+    document.getElementById('telemetryBar').innerHTML = `
+      <span class="pill"><span class="dot"></span> System-1 v4 (${d.decision_lora_mods} LoRA)</span>
+      <span class="pill"><span class="dot" style="background:#14b8a6"></span> Grounding v8 (${d.grounding_lora_mods} LoRA + DINOv3)</span>
+      <span class="pill"><span class="dot" style="background:#8b5cf6"></span> System-2 Native (0 LoRA)</span>
+      <span class="pill vram">Tek Omurga VRAM: ${vram.allocated_gb} / ${vram.total_gb} GB</span>
+    `;
+  } catch (e) {
+    document.getElementById('telemetryBar').innerHTML = `<span class="pill" style="border-color:#f43f5e;">Sunucu erişilemiyor</span>`;
+  }
+}
+refreshStatus();
+
+// -------------------- Tabs --------------------
+function switchTab(name) {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
+}
+
+// -------------------- Shared Image Upload / Drag-Drop / Ctrl+V --------------------
+const dropzone = document.getElementById('dropzone');
+const fileInput = document.getElementById('fileInput');
+fileInput.addEventListener('change', e => addFiles(e.target.files));
+dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('dragover'); });
+dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+dropzone.addEventListener('drop', e => { e.preventDefault(); dropzone.classList.remove('dragover'); addFiles(e.dataTransfer.files); });
+window.addEventListener('paste', e => {
+  const items = e.clipboardData && e.clipboardData.items;
+  if (!items) return;
+  const pasted = [];
+  for (const it of items) {
+    if (it.type.startsWith('image/')) {
+      const f = it.getAsFile();
+      if (f) pasted.push(f);
+    }
+  }
+  if (pasted.length) addFiles(pasted);
+});
+
+function addFiles(fileList) {
+  for (const f of fileList) {
+    if (!f.type.startsWith('image/')) continue;
+    const url = URL.createObjectURL(f);
+    state.files.push({ file: f, url, name: f.name || 'pasted.png' });
+  }
+  renderThumbs();
+}
+function removeFile(idx) {
+  URL.revokeObjectURL(state.files[idx].url);
+  state.files.splice(idx, 1);
+  renderThumbs();
+}
+function clearImages() {
+  state.files.forEach(x => URL.revokeObjectURL(x.url));
+  state.files = [];
+  fileInput.value = '';
+  renderThumbs();
+}
+function renderThumbs() {
+  const grid = document.getElementById('thumbGrid');
+  grid.innerHTML = state.files.map((item, i) => `
+    <div class="thumb ${i === 0 ? 'primary' : ''}">
+      <img src="${item.url}" />
+      <span class="tag">#${i + 1}${i === 0 ? ' Ana' : ''}</span>
+      <button class="del" onclick="removeFile(${i})" title="Kaldır">×</button>
+    </div>
+  `).join('');
+}
+
+// -------------------- TAB 1: SYSTEM-1 DECISION --------------------
+function loadS1Preset(kind) {
+  if (kind === 'safety') {
+    document.getElementById('s1Question').value = 'Is the worker wearing a safety helmet in this image?';
+    document.getElementById('s1Context').value = '';
+    document.getElementById('s1Choices').value = 'Yes, wearing a safety helmet\nNo, not wearing a safety helmet\nNo worker visible in the image';
+  } else if (kind === 'router') {
+    document.getElementById('s1Question').value = 'Which tool or department should handle this customer request?';
+    document.getElementById('s1Context').value = 'Customer message: "My card was charged twice for order #84912 and I need the duplicate charge refunded."';
+    document.getElementById('s1Choices').value = 'billing_refund\nshipping_tracking\ntechnical_support\naccount_security\ncancel_subscription';
+  } else if (kind === 'binary') {
+    document.getElementById('s1Question').value = 'Does the image match the claim in the context?';
+    document.getElementById('s1Context').value = 'Claim: There is at least one vehicle visible in the scene.';
+    document.getElementById('s1Choices').value = 'Yes\nNo';
+  }
+}
+
+async function runSystem1() {
+  const q = document.getElementById('s1Question').value.trim();
+  const ctx = document.getElementById('s1Context').value.trim();
+  const choices = document.getElementById('s1Choices').value.split('\n').map(s => s.trim()).filter(Boolean);
+  if (!q || choices.length < 2) { alert('Lütfen bir soru ve en az 2 şık girin.'); return; }
+
+  const btn = document.getElementById('btnRunS1');
+  btn.disabled = true; btn.textContent = '⏳ Çalışıyor...';
+  try {
+    const fd = new FormData();
+    fd.append('question', q);
+    fd.append('choices_json', JSON.stringify(choices));
+    fd.append('context', ctx);
+    fd.append('perms', document.getElementById('s1Perms2').checked ? '2' : '1');
+    fd.append('max_pixels', document.getElementById('globalPixels').value);
+    fd.append('escalate_conf', document.getElementById('s1Conf').value);
+    fd.append('escalate_entropy', document.getElementById('s1Ent').value);
+    for (const item of state.files) fd.append('images', item.file, item.name);
+
+    const r = await fetch('/api/decide', { method: 'POST', body: fd });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'API hatası');
+    state.lastS1 = { ...d, question: q, context: ctx, choices };
+    renderS1Result(d);
+    refreshStatus();
+  } catch (e) {
+    alert('System-1 Hatası: ' + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = '⚡ Karar Ver';
+  }
+}
+
+function renderS1Result(d) {
+  document.getElementById('s1ResultCard').style.display = 'block';
+  document.getElementById('s1Pills').innerHTML = `
+    <span class="pill">Süre: <strong>${d.latency_ms} ms</strong></span>
+    <span class="pill">Güven: <strong>${(d.confidence * 100).toFixed(1)}%</strong></span>
+    <span class="pill">Entropi: <strong>${d.norm_entropy.toFixed(3)}</strong></span>
+    <span class="pill">Token: <strong>${d.input_tokens}</strong></span>
+    <span class="pill">perms=${d.perms}</span>
+  `;
+  const esc = document.getElementById('s1EscalationBanner');
+  if (d.escalate_to_system2) {
+    esc.innerHTML = `<div class="banner warn"><span>⚠️ <strong>Belirsizlik Yüksek — System-2 Öneriliyor!</strong> Kazanan: <strong>${escapeHtml(d.choice)}</strong> (${(d.confidence*100).toFixed(1)}%)</span><button class="btn amber sm" onclick="escalateS1ToChat()">Şimdi System-2'ye Yükselt →</button></div>`;
+  } else {
+    esc.innerHTML = `<div class="banner ok"><span>✅ <strong>System-1 Yüksek Güvenle Karar Verdi:</strong> ${escapeHtml(d.choice)} (${(d.confidence*100).toFixed(1)}%)</span><span>System-2 gerekmiyor</span></div>`;
+  }
+  const bars = d.ranked.map((item, idx) => `
+    <div class="prob-row ${idx === 0 ? 'winner' : ''}">
+      <div class="prob-head">
+        <span>${idx === 0 ? '★ ' : ''}${escapeHtml(item.choice)}</span>
+        <span>${(item.prob * 100).toFixed(2)}%</span>
+      </div>
+      <div class="prob-bar-bg"><div class="prob-bar-fill" style="width:${(item.prob * 100).toFixed(2)}%"></div></div>
+    </div>
+  `).join('');
+  document.getElementById('s1ProbBars').innerHTML = bars;
+}
+
+function escalateS1ToChat() {
+  if (!state.lastS1) return;
+  const s = state.lastS1;
+  const top = s.ranked.slice(0, 4).map(r => `${r.choice} (${(r.prob*100).toFixed(1)}%)`).join(', ');
+  const prompt = `System-1 karar modeli şu olasılıkları verdi: ${top}.\nBağlam: ${s.context || 'Yok'}\nSoru: ${s.question}\nLütfen bunu dikkatlice doğrulayıp kısa bir açıklama yap.`;
+  switchTab('chat');
+  document.getElementById('chatInput').value = prompt;
+  sendChat();
+}
+
+function groundS1Winner() {
+  if (!state.lastS1) return;
+  if (!state.files.length) { alert('Grounding için sol panelden bir görsel yüklemelisin.'); return; }
+  switchTab('ground');
+  document.getElementById('gQuery').value = state.lastS1.choice;
+  runGrounding();
+}
+
+// -------------------- TAB 2: OMNI-GROUNDING --------------------
+function setGQuery(q) { document.getElementById('gQuery').value = q; }
+
+async function runGrounding() {
+  if (!state.files.length) { alert('Lütfen sol panelden bir görsel yükle (veya Ctrl+V yapıştır).'); return; }
+  const q = document.getElementById('gQuery').value.trim();
+  if (!q) { alert('Lütfen bir sorgu yazın.'); return; }
+
+  const btn = document.getElementById('btnRunGround');
+  btn.disabled = true; btn.textContent = '⏳ Aranıyor...';
+  try {
+    const fd = new FormData();
+    fd.append('image', state.files[0].file, state.files[0].name);
+    fd.append('query', q);
+    fd.append('nms_iou', document.getElementById('gNms').value);
+    fd.append('max_pixels', document.getElementById('globalPixels').value);
+
+    const r = await fetch('/api/ground', { method: 'POST', body: fd });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'Grounding hatası');
+
+    state.lastGround = { ...d, imgUrl: state.files[0].url };
+    state.highlightIdx = -1;
+    renderGroundingResult();
+    refreshStatus();
+  } catch (e) {
+    alert('Omni-Grounding Hatası: ' + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = '🎯 Tespit Et';
+  }
+}
+
+function renderGroundingResult() {
+  const d = state.lastGround;
+  if (!d) return;
+  document.getElementById('gResultWrap').style.display = 'flex';
+  const pres = d.presence_prob != null ? (d.presence_prob * 100).toFixed(1) + '%' : '—';
+  document.getElementById('gStatsBar').innerHTML = `
+    <span class="pill">Presence Prob: <strong style="color:${d.presence_prob >= 0.5 ? '#34d399' : '#fb7185'}">${pres}</strong></span>
+    <span class="pill">Max Heatmap: <strong>${d.hm_max.toFixed(3)}</strong></span>
+    <span class="pill">Süre: <strong>${d.latency_ms} ms</strong></span>
+    <span class="pill">Izgara (Attn / HM): <strong>${d.grid_hw[0]}×${d.grid_hw[1]} / ${d.hm_hw[0]}×${d.hm_hw[1]}</strong></span>
+  `;
+
+  // Populate attention layer selector
+  const sel = document.getElementById('gAttnLayer');
+  const prev = sel.value || 'mean';
+  sel.innerHTML = Object.keys(d.qwen_maps).map(k => `<option value="${k}">${k === 'mean' ? 'Tüm Katmanlar (Ort.)' : k}</option>`).join('');
+  sel.value = d.qwen_maps[prev] ? prev : 'mean';
+
+  document.getElementById('gAttnBase').src = d.imgUrl;
+  document.getElementById('gHmBase').src = d.imgUrl;
+  updateAttnLayer();
+  updateHmMode();
+  updateMapOpacity();
+  renderGroundingBoxes();
+}
+
+function updateAttnLayer() {
+  if (!state.lastGround) return;
+  const key = document.getElementById('gAttnLayer').value || 'mean';
+  document.getElementById('gAttnOverlay').src = state.lastGround.qwen_maps[key];
+}
+function updateHmMode() {
+  if (!state.lastGround) return;
+  const key = document.getElementById('gHmMode').value;
+  document.getElementById('gHmOverlay').src = state.lastGround[key];
+}
+function updateMapOpacity() {
+  const a = document.getElementById('gAlpha').value;
+  document.getElementById('gAttnOverlay').style.opacity = a;
+  document.getElementById('gHmOverlay').style.opacity = a;
+}
+
+function renderGroundingBoxes() {
+  const d = state.lastGround;
+  if (!d) return;
+  const thresh = parseFloat(document.getElementById('gThresh').value);
+  const kept = d.detections.filter(x => x.score >= thresh);
+  document.getElementById('gBoxCount').textContent = `"${d.query}" · ${kept.length} kutu`;
+
+  const img = new Image();
+  img.onload = () => {
+    const canvas = document.getElementById('gCanvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const lw = Math.max(2, Math.round(Math.min(canvas.width, canvas.height) / 220));
+    const fs = Math.max(13, Math.round(Math.min(canvas.width, canvas.height) / 36));
+    ctx.font = `bold ${fs}px sans-serif`;
+
+    kept.forEach((det, idx) => {
+      const [x1, y1, x2, y2] = det.box_px;
+      const hi = idx === state.highlightIdx;
+      ctx.strokeStyle = hi ? '#facc15' : '#f43f5e';
+      ctx.lineWidth = hi ? lw * 2 : lw;
+      ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      const lbl = `#${idx + 1} ${det.score.toFixed(2)}`;
+      const tw = ctx.measureText(lbl).width + 10;
+      const th = fs + 6;
+      const ly = y1 - th >= 0 ? y1 - th : y1;
+      ctx.fillStyle = hi ? '#facc15' : '#f43f5e';
+      ctx.fillRect(x1, ly, tw, th);
+      ctx.fillStyle = hi ? '#0f172a' : '#ffffff';
+      ctx.fillText(lbl, x1 + 5, ly + fs);
+    });
+  };
+  img.src = d.imgUrl;
+
+  document.getElementById('gDetBody').innerHTML = kept.length
+    ? kept.map((det, idx) => {
+        const [x1, y1, x2, y2] = det.box_px;
+        return `<tr onmouseenter="state.highlightIdx=${idx};renderGroundingBoxes();" onmouseleave="state.highlightIdx=-1;renderGroundingBoxes();">
+          <td>#${idx + 1}</td>
+          <td><strong>${det.score.toFixed(3)}</strong></td>
+          <td>[${x1}, ${y1}, ${x2}, ${y2}]</td>
+          <td>${(x2 - x1).toFixed(1)} × ${(y2 - y1).toFixed(1)} px</td>
+        </tr>`;
+      }).join('')
+    : `<tr><td colspan="4" style="color:var(--muted);text-align:center;">Seçili eşik (&ge;${thresh.toFixed(2)}) üzerinde tespit yok.</td></tr>`;
+}
+
+function askChatAboutGrounding() {
+  if (!state.lastGround) return;
+  const thresh = parseFloat(document.getElementById('gThresh').value);
+  const n = state.lastGround.detections.filter(x => x.score >= thresh).length;
+  switchTab('chat');
+  document.getElementById('chatInput').value = `Bu görüntüde "${state.lastGround.query}" aradık ve ${n} adet tespit bulduk. Görüntüdeki "${state.lastGround.query}" hakkında detaylı bilgi verir misin?`;
+  sendChat();
+}
+
+// -------------------- TAB 3: SYSTEM-2 CHAT --------------------
+function clearChat() {
+  state.chatHistory = [];
+  document.getElementById('chatLog').innerHTML = `<div class="msg assistant">Sohbet temizlendi. Yeni bir soru sorabilirsin!</div>`;
+}
+
+async function sendChat() {
+  const input = document.getElementById('chatInput');
+  const prompt = input.value.trim();
+  if (!prompt) return;
+  input.value = '';
+
+  const log = document.getElementById('chatLog');
+  log.innerHTML += `<div class="msg user">${escapeHtml(prompt)}</div>`;
+  const waitId = 'wait-' + Date.now();
+  log.innerHTML += `<div class="msg assistant" id="${waitId}">⏳ Qwen3.5-2B düşünüyor...</div>`;
+  log.scrollTop = log.scrollHeight;
+
+  const btn = document.getElementById('btnSendChat');
+  btn.disabled = true;
+  try {
+    const fd = new FormData();
+    fd.append('prompt', prompt);
+    fd.append('history_json', JSON.stringify(state.chatHistory));
+    fd.append('max_new_tokens', document.getElementById('chatMaxTok').value);
+    fd.append('temperature', document.getElementById('chatTemp').value);
+    fd.append('max_pixels', document.getElementById('globalPixels').value);
+    fd.append('enable_thinking', document.getElementById('chatThinking').checked ? 'true' : 'false');
+    if (document.getElementById('chatAttachImg').checked && state.files.length > 0) {
+      fd.append('image', state.files[0].file, state.files[0].name);
+    }
+
+    const r = await fetch('/api/chat', { method: 'POST', body: fd });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'Chat hatası');
+
+    state.chatHistory.push({ role: 'user', content: prompt });
+    state.chatHistory.push({ role: 'assistant', content: d.reply });
+    document.getElementById(waitId).innerHTML = `${escapeHtml(d.reply)}<div class="meta">${d.tokens} token · ${d.tokens_per_sec} tok/s · ${d.latency_ms} ms · ${d.with_image ? 'Görsel + Metin' : 'Saf Metin'} · Native Qwen3.5-2B (LoRA OFF)</div>`;
+    log.scrollTop = log.scrollHeight;
+    refreshStatus();
+  } catch (e) {
+    document.getElementById(waitId).textContent = '❌ Hata: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// -------------------- TAB 4: TRI-MODE PIPELINE --------------------
+async function runTriPipeline() {
+  const q = document.getElementById('triQuestion').value.trim();
+  const choices = document.getElementById('triChoices').value.split('\n').map(s => s.trim()).filter(Boolean);
+  if (!q || choices.length < 2) { alert('Soru ve en az 2 seçenek girin.'); return; }
+
+  const btn = document.getElementById('btnRunTri');
+  btn.disabled = true; btn.textContent = '⏳ 3-Modlu Hat Çalışıyor...';
+  try {
+    const fd = new FormData();
+    fd.append('question', q);
+    fd.append('choices_json', JSON.stringify(choices));
+    fd.append('context', document.getElementById('triContext').value.trim());
+    fd.append('ground_query', document.getElementById('triGroundQ').value.trim());
+    fd.append('auto_ground_winner', document.getElementById('triAutoGround').checked ? 'true' : 'false');
+    fd.append('auto_escalate_s2', document.getElementById('triAutoS2').checked ? 'true' : 'false');
+    fd.append('force_s2', document.getElementById('triForceS2').checked ? 'true' : 'false');
+    fd.append('perms', document.getElementById('triPerms2').checked ? '2' : '1');
+    fd.append('max_pixels', document.getElementById('globalPixels').value);
+    if (state.files.length > 0) fd.append('image', state.files[0].file, state.files[0].name);
+
+    const r = await fetch('/api/tri_pipeline', { method: 'POST', body: fd });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'Pipeline hatası');
+
+    const out = document.getElementById('triOutput');
+    out.style.display = 'flex';
+    const s1 = d.system1;
+    let html = `
+      <div class="card">
+        <div class="card-title"><span>3-Modlu Çalışma Özeti</span><span class="pill">Toplam Süre: <strong>${d.total_ms} ms</strong></span></div>
+        <div class="stage-box">
+          <strong>⚡ Aşama 1 — System-1 Decision v4 (${s1.latency_ms} ms)</strong><br>
+          Kazanan: <strong style="color:#6ee7b7">${escapeHtml(s1.choice)}</strong> (${(s1.confidence*100).toFixed(1)}%) · Entropi: ${s1.norm_entropy.toFixed(3)} · Yükseltme: ${s1.escalate_to_system2 ? '⚠️ Evet' : '✅ Hayır'}
+          <div style="margin-top:8px;">${s1.ranked.slice(0,5).map(x => `<span class="pill" style="margin:2px;">${escapeHtml(x.choice)}: ${(x.prob*100).toFixed(1)}%</span>`).join('')}</div>
+        </div>
+    `;
+    if (d.grounding) {
+      const g = d.grounding;
+      const nDet = g.detections.filter(x => x.score >= 0.25).length;
+      html += `
+        <div class="stage-box gr" style="margin-top:10px;">
+          <strong>🎯 Aşama 2 — Omni-Grounding v8 (${g.latency_ms} ms)</strong><br>
+          Sorgu: <strong>"${escapeHtml(g.query)}"</strong> · Presence: <strong>${(g.presence_prob*100).toFixed(1)}%</strong> · Tespit (&ge;0.25): <strong>${nDet} kutu</strong>
+          <div style="margin-top:10px;"><canvas id="triCanvas" style="max-width:100%;max-height:360px;border-radius:8px;border:1px solid var(--border);"></canvas></div>
+        </div>
+      `;
+    } else {
+      html += `<div class="stage-box gr" style="margin-top:10px;opacity:0.7;"><strong>🎯 Aşama 2 — Omni-Grounding</strong>: Atlandı (görsel yok veya kapalı).</div>`;
+    }
+    if (d.system2) {
+      const s2 = d.system2;
+      html += `
+        <div class="stage-box s2" style="margin-top:10px;">
+          <strong>💬 Aşama 3 — System-2 Native Qwen3.5-2B (${s2.latency_ms} ms · ${s2.tokens_per_sec} tok/s)</strong>
+          <div style="margin-top:8px;white-space:pre-wrap;line-height:1.5;">${escapeHtml(s2.reply)}</div>
+        </div>
+      `;
+    } else {
+      html += `<div class="stage-box s2" style="margin-top:10px;opacity:0.7;"><strong>💬 Aşama 3 — System-2</strong>: Gerek görülmedi (System-1 güveni yüksek!).</div>`;
+    }
+    html += `</div>`;
+    out.innerHTML = html;
+
+    if (d.grounding && state.files.length > 0) {
+      const img = new Image();
+      img.onload = () => {
+        const c = document.getElementById('triCanvas');
+        c.width = img.naturalWidth; c.height = img.naturalHeight;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        const lw = Math.max(2, Math.round(Math.min(c.width, c.height) / 220));
+        const fs = Math.max(13, Math.round(Math.min(c.width, c.height) / 36));
+        ctx.font = `bold ${fs}px sans-serif`;
+        d.grounding.detections.filter(x => x.score >= 0.25).forEach((det, idx) => {
+          const [x1, y1, x2, y2] = det.box_px;
+          ctx.strokeStyle = '#10b981'; ctx.lineWidth = lw;
+          ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+          const lbl = `${d.grounding.query} ${det.score.toFixed(2)}`;
+          const tw = ctx.measureText(lbl).width + 10;
+          const th = fs + 6;
+          const ly = y1 - th >= 0 ? y1 - th : y1;
+          ctx.fillStyle = '#10b981'; ctx.fillRect(x1, ly, tw, th);
+          ctx.fillStyle = '#022c22'; ctx.fillText(lbl, x1 + 5, ly + fs);
+        });
+      };
+      img.src = state.files[0].url;
+    }
+    refreshStatus();
+  } catch (e) {
+    alert('Tri-Mode Hatası: ' + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = '🚀 3-Modlu Hattı Çalıştır';
+  }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+</script>
+</body>
+</html>

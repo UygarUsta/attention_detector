@@ -95,6 +95,7 @@ Two **isolated, single-pass capabilities** built on a shared frozen **`Qwen/Qwen
 - `train_decision.py` — Decision training & validation pipeline (KL soft-target distillation + label-smoothed CE + Brier calibration, atomic mid-epoch checkpointing, `--resume`, graceful `SIGTERM`)
 - `decision_server.py` & `decision_ui.html` — Official Jev Decision Index compatible FastAPI server (`POST /v1/systemone`, `POST /v1/decide`, `POST /v1/decisions`, `--perms`, `--wise-ft-scale`) + interactive multimodal Decision Web UI
 - `infer_decision.py` & `test_decision.py` — CLI inference & isolated decision unit tests
+- `unified_server.py` & `unified_ui.html` — Single-backbone **Unified Tri-Mode Studio** hosting System-1 Decision `v4` (`186` LoRA) + Omni-Grounding `v8` (`12` LoRA + DINOv3) + System-2 Native Chat (`0` LoRA) simultaneously on one `Qwen/Qwen3.5-2B` instance (`~4.6 GB` total VRAM)
 
 ---
 
@@ -462,3 +463,22 @@ python infer_decision.py \
   --question "Which safety gear is missing?" \
   --choices "Helmet" "Safety vest" "Gloves" "None"
 ```
+
+---
+
+## Unified Tri-Mode Studio (System-1 + System-2 + Omni-Grounding on One Backbone)
+
+Run all three capabilities simultaneously on **one single `Qwen/Qwen3.5-2B` instance in GPU VRAM (`~4.61 GB` total)** with non-destructive dual-LoRA hot-swapping (`0.0000` cross-mode drift):
+
+```bash
+python unified_server.py \
+  --grounding-ckpt runs/qwen35_centernet_v8_omni_gui_ocr/best_fp16.pt \
+  --decision-ckpt runs/qwen35_decision_v4/best.pt \
+  --host 0.0.0.0 --port 8080
+# Open http://localhost:8080
+```
+
+- **⚡ System-1 Decision (`v4`):** `186` Decision LoRA modules active, Grounding LoRA & hooks off, fast SDPA + `--perms 2` toggle + 1-click System-2 escalation & winner grounding.
+- **🎯 Omni-Grounding (`v8`):** `12` Grounding LoRA modules + DINOv3 + CenterNet + 2× Cascade RoIAlign active, Decision LoRA off, 3-panel visualization (Boxes, per-layer Qwen3.5 Attention, CenterNet Heatmap).
+- **💬 System-2 Chat (`Qwen3.5-2B`):** Both LoRAs bypassed, fast SDPA + KV-cache native VLM/LLM multi-turn chat.
+- **🚀 Tri-Mode Pipeline:** One-click chained execution (`System-1 Decision → Omni-Grounding → System-2 Verification`).
