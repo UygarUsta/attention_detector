@@ -1,6 +1,9 @@
-# Qwen3.5 Attention-Guided CenterNet Grounding
+# Qwen3.5 Omni-Grounding & System-1 Multimodal Decision
 
-Single-pass **multi-object open-vocabulary visual grounding** built on top of **`Qwen/Qwen3.5-2B`** by pairing its internal full-attention maps & multi-scale visual features with a lightweight **CenterNet + FPN** bounding box head and an interactive **FastAPI web UI**.
+Two **isolated, single-pass capabilities** built on a shared frozen **`Qwen/Qwen3.5-2B`** backbone:
+
+1. **Omni-Grounding (`v8`):** Single-pass **multi-object open-vocabulary visual grounding** (natural scenes, referring expressions, Web/Desktop/Mobile GUI & Document OCR) pairing Qwen3.5 full-attention maps & multi-scale features with a **CenterNet + FPN + 2× Cascade RoIAlign** head + interactive FastAPI Web UI and zero-extra-VRAM VLM/LLM chat.
+2. **System-1 Multimodal Decision Engine (`v4`):** Single-pass **calibrated typed decision making** (`choice` / `noul` / `score`, text + single/multi-image, up to **624 options**) using **24-layer causal LM LoRA** (`16.82M` params, Vision Tower & `lm_head` frozen) trained with **KL soft-target distillation + Brier calibration** (`Jev Decision Index 0.3/0.4`: Vision Public **`50.09` / `--perms 2` `54.61`**, `ECE 0.0358`; Text Public **`29.26` / `--perms 2` `33.52`**), plus a Jev-compatible HTTP server & interactive Web UI.
 
 ---
 
@@ -86,15 +89,23 @@ Single-pass **multi-object open-vocabulary visual grounding** built on top of **
 - `app.py` & `ui.html` — Interactive local web UI (drag-drop / `Ctrl+V` upload, live score slider, dynamic `512–1280px` resolution budget selector, per-layer Qwen3.5 attention explorer, CenterNet heatmap, and zero-extra-VRAM classic Qwen3.5-2B VLM/LLM chat panel)
 - `test_components.py` — Component unit tests
 
+**Isolated System-1 Multimodal Decision Engine (zero modifications to Omni-Grounding files):**
+- `decision_head.py` — `Qwen35DecisionEngine`, `FrozenLMReadoutHead` (`v4`, 624 single-token labels `A-Z, a-z, 0-9 + AA..ZZ`), `LMReadoutDecisionHead` (`v3`), `RoleMixerDecisionHead` (`v1–v2`), `DecisionLoRALinear` (with runtime WiSE-FT scaling & 24-layer `gradient_checkpointing`), and `--perms` option-order permutation averaging
+- `decision_dataset.py` — Multi-source multimodal & text decision datasets (`JevDistillSoftDecisionDataset` with soft probability targets, `CauldronVisionDecisionDataset`, `AOkVqaDecisionDataset`, `ScienceQaDecisionDataset`, `WaveUiSetOfMarksDataset`, `ChartQaDecisionDataset`, `Ai2dDecisionDataset`, `ClincDecisionDataset`, `PopeDecisionDataset`, `CustomDecisionJsonlDataset`)
+- `train_decision.py` — Decision training & validation pipeline (KL soft-target distillation + label-smoothed CE + Brier calibration, atomic mid-epoch checkpointing, `--resume`, graceful `SIGTERM`)
+- `decision_server.py` & `decision_ui.html` — Official Jev Decision Index compatible FastAPI server (`POST /v1/systemone`, `POST /v1/decide`, `POST /v1/decisions`, `--perms`, `--wise-ft-scale`) + interactive multimodal Decision Web UI
+- `infer_decision.py` & `test_decision.py` — CLI inference & isolated decision unit tests
+
 ---
 
 ## Pretrained Checkpoints
 
-Download the trained **`v8` Omni-Grounding** head + LoRA checkpoint (`50.5 MB` fp32 — base `Qwen/Qwen3.5-2B` and `convnext_tiny.dinov3_lvd1689m` load automatically from HuggingFace) from GitHub Releases:
+Download the trained checkpoints from GitHub Releases (base `Qwen/Qwen3.5-2B` and `convnext_tiny.dinov3_lvd1689m` load automatically from HuggingFace):
 
-- **Release `v0.8.0`:** https://github.com/UygarUsta/attention_detector/releases/tag/v0.8.0
-
-Place the downloaded checkpoint at `runs/qwen35_centernet_v8_omni_gui_ocr/best.pt` and launch the Web UI or CLI inference directly.
+- **Omni-Grounding `v8` — Release `v0.8.0` (`50.5 MB`):** https://github.com/UygarUsta/attention_detector/releases/tag/v0.8.0
+  Place at `runs/qwen35_centernet_v8_omni_gui_ocr/best.pt`.
+- **System-1 Multimodal Decision `v4` — Release `v0.9.0` (`65 MB` LoRA adapter):** https://github.com/UygarUsta/attention_detector/releases/tag/v0.9.0
+  Place at `runs/qwen35_decision_v4/best.pt`.
 
 ---
 
@@ -345,8 +356,109 @@ python infer.py \
   --out pred_vis.png
 ```
 
-### 5. Interactive Web UI
+### 5. Interactive Web UI (Omni-Grounding + Chat)
 ```bash
 python -m uvicorn app:app --host 0.0.0.0 --port 7860
 # Open http://localhost:7860 in your browser
+```
+
+---
+
+## System-1 Multimodal Decision Engine (`v1` → `v4`)
+
+Built completely isolated from Omni-Grounding (`decision_*.py`, `train_decision.py`, `infer_decision.py`, `test_decision.py`), turning the exact same frozen **`Qwen/Qwen3.5-2B`** backbone into a single-pass calibrated System-1 decision judge over **text, single images, and multi-image inputs** (no autoregressive generation, no thinking tokens).
+
+### Architecture Highlights (`v4`)
+- **Zero-Drift Frozen `lm_head` Readout (`--head-type frozen_lm_head`):** Keeps Qwen3.5-2B's standard causal attention and reads option logits directly from the frozen `lm_head` across **624 single-token labels** (`A-Z, a-z, 0-9` first, then 562 single-token two-letter pairs `AA..ZZ`) with a single calibrated temperature scalar (`head = 1 param`). Preserves 100% of Qwen3.5-2B's pretrained zero-shot knowledge from Step 0.
+- **24-Layer All-LM LoRA with Gradient Checkpointing (`16.82M` params, `186` modules):** Adapts all 24 language model layers (`self_attn`, `GatedDeltaNet` `linear_attn`, and `mlp`, `r=16, alpha=32`) while keeping the **Vision Tower and `lm_head` 100% frozen** — fully compatible with sharing one `Qwen/Qwen3.5-2B` VRAM instance alongside Omni-Grounding `v8` and System-2 Chat.
+- **Soft-Target KL Distillation + Brier Calibration:** Trains on calibrated teacher probability distributions (`SargeDev/jev-distill-corpus-v3`: Jev 1.13 `yuri_v3` + `openjev_v2`) via exact KL divergence + `0.5 × Brier` loss alongside leak-free `tasksource`, high-`K` `CLINC` (`K ≤ 90`), and balanced Vision datasets (`the_cauldron`, `A-OKVQA`, `WaveUI-SoM`, `ChartQA`, `ScienceQA`, `AI2D`).
+- **Test-Time Option-Order Averaging (`--perms 2`):** Averages probabilities over forward & reversed option orders at inference time to eliminate position bias (`+4.55` Vision / `+5.00` Text, `-41%` ECE with zero retraining).
+
+### Official Jev Decision Index (`0.3` / `0.4`) Results
+
+Evaluated using the official [`apolinario/decision-index`](https://github.com/apolinario/decision-index) kit on the **Full Public Vision Suite (`11/11` benchmarks, `12,210` rows)** and paired **Public Text Suite (`36/37` open benchmarks, `7,497` stratified requests across all 5 areas)**.
+
+| Model | Jev Vision Public (`11/11`) | Vision `ECE` ↓ | Jev Text Public (`36/37`) | Text Raw | Training / Notes |
+|---|---:|---:|---:|---:|---|
+| `Qwen3.5-2B Base` *(stock)* | `43.52` | — | — | — | Reference base |
+| `Decision v1` | `45.77` | `0.1252` | `15.96` | `35.08%` | `RoleMixer` + 5L LoRA · 3 ep |
+| `Decision v2` | `47.22` | `0.0849` | `22.93` | `41.44%` | `RoleMixer` + WaveUI-SoM/Text · 6 ep |
+| `Decision v3` | `45.89` | `0.0614` | `22.85` | `40.97%` | `LMReadout` + L12–23 Bidir · 1 ep |
+| **`Decision v4` (`perms=1`, full)** | **`50.09`** | **`0.0532`** | **`29.26`** | **`46.94%`** | **24L Causal LoRA + Frozen `lm_head` + KL · 1 ep (20k)** |
+| **`Decision v4` (`--perms 2`, paired*)** | **`54.61`** | **`0.0358`** | **`33.52`** | **`49.63%`** | **+4.55 Vision / +5.00 Text / -41% ECE** |
+| `Intern-Decision-2B` *(leaderboard)* | `52.92` | — | `19.26` | — | Reference 2B |
+| `vLLM-SR d3-nano (2B)` *(leaderboard)* | `59.15` | — | `42.22` | — | Reference 2B |
+| `Valen-Decision 1.5 2B` *(2B leader)* | `70.81` | `0.0239` | `61.89` | `71.60%` | Full-FT 2B |
+
+*\*`--perms 2` measured on exact paired stratified subsets (`880` Vision rows across all `11/11` benchmarks: `50.06 → 54.61`, `ECE 0.0611 → 0.0358`; `720` Text requests across all `36/37` benchmarks: `28.52 → 33.52`).*
+
+#### `v4` Per-Benchmark Vision Breakdown (`11/11`, `12,210` rows, `perms=1`)
+| Benchmark | Weight | `v2` | `v3` | **`v4` (`p=1`)** | `v4` Raw Acc | `perms=2` Δ *(paired)* |
+|---|---:|---:|---:|---:|---:|---:|
+| KIE (`CORD+FUNSD`) | `1.0` | `80.16` | `84.37` | **`85.37`** | `91.1%` | `+0.00` |
+| InfographicVQA | `1.0` | `71.04` | `71.04` | **`72.13`** | `79.1%` | **`+5.00`** |
+| CV-Bench | `1.0` | `67.78` | `62.60` | **`71.67`** | `82.8%` | **`+2.03`** |
+| Winoground | `1.0` | `53.75` | `61.75` | **`62.50`** | `81.3%` | **`+15.00`** |
+| CharXiv | `1.0` | `53.38` | `60.15` | **`60.40`** | `70.3%` | **`+5.00`** |
+| RealWorldQA | `1.0` | `49.50` | `42.84` | **`49.23`** | `68.9%` | **`+4.02`** |
+| BLINK *(multi-image)* | `1.0` | `44.91` | `27.99` | **`42.49`** | `62.9%` | `+0.00` |
+| Mind2Web | `1.0` | `19.97` | `18.47` | **`24.22`** | `43.2%` | **`+13.33`** |
+| MMMU-Pro vision | `0.25` | `9.37` | `11.89` | **`14.01`** | `25.0%` | `+0.00` |
+| R-Bench-M | `0.5` | `11.93` | `16.44` | `13.37` | `27.8%` | `+0.00` |
+| Moderation (`Hateful Memes`) | `1.0` | `11.62` | `7.01` | `10.14` | `55.1%` | `+0.00` |
+
+#### `v4` Text Area Breakdown (`36/37` Benchmarks, `7,497` Requests)
+| Area | `v1` | `v2` | `v3` | **`v4` (`p=1`)** | `perms=2` Δ *(paired)* |
+|---|---:|---:|---:|---:|---:|
+| Tools & Automation | `28.69` | `40.91` | `38.81` | **`48.66`** | **`+5.66`** |
+| Retrieval & Classification | `16.57` | `26.33` | `23.11` | **`34.41`** | `-3.36` |
+| Language Understanding | `14.40` | `22.17` | `22.98` | **`30.04`** | `+0.37` |
+| Arts & Human Taste | `11.14` | `11.57` | `19.35` | `16.92` | **`+23.33`** |
+| Knowledge & Reasoning | `9.90` | `12.74` | `12.56` | **`15.55`** | `-0.98` |
+
+### Reproducing `Decision v4` Training (Exact Command Used)
+```bash
+python -u train_decision.py \
+  --model-id Qwen/Qwen3.5-2B \
+  --head-type frozen_lm_head \
+  --gradient-checkpointing \
+  --use-lora --lora-scope all_lm --lora-start-layer 0 \
+  --lora-rank 16 --lora-alpha 32.0 --lora-dropout 0.05 \
+  --min-pixels 65536 --max-pixels 262144 --train-max-context-tokens 1280 \
+  --jev-distill-train /path/to/jev_distill_train_60k.jsonl --jev-distill-weight 0.30 \
+  --custom-train /path/to/v3_text_train.jsonl --custom-weight 0.15 \
+  --clinc-train "/path/to/clinc_oos/plus/train-*.parquet" --clinc-weight 0.07 --clinc-max-k 90 \
+  --cauldron-train "/path/to/cauldron/*/*.parquet" --cauldron-weight 0.16 \
+  --aokvqa-train "/path/to/aokvqa/data/train-*.parquet" --aokvqa-weight 0.10 \
+  --waveui-som-train "/path/to/wave_ui/data/train-*.parquet" --waveui-som-weight 0.08 \
+  --chartqa-train "/path/to/chartqa/data/train-*.parquet" --chartqa-weight 0.06 \
+  --scienceqa-train "/path/to/scienceqa/data/train-*.parquet" --scienceqa-weight 0.04 \
+  --ai2d-train "/path/to/ai2d/data/*.parquet" --ai2d-weight 0.04 \
+  --max-train-samples 20000 --epochs 1 --grad-accum 16 \
+  --lr 1e-4 --lora-lr 5e-5 --weight-decay 0.02 \
+  --label-smoothing 0.05 --brier-weight 0.5 --warmup-steps 80 \
+  --save-every 1000 --log-every 100 --seed 2028 \
+  --output-dir runs/qwen35_decision_v4
+```
+*Attribution: `v4` soft-target distillation uses [`SargeDev/jev-distill-corpus-v3`](https://huggingface.co/datasets/SargeDev/jev-distill-corpus-v3) (Apache-2.0 / CC0) and [`tasksource/tasksource-jev-typed-decisions`](https://huggingface.co/datasets/tasksource/tasksource-jev-typed-decisions); prompt & label design inspired by [`leinenterprises/jev-vision-27b`](https://huggingface.co/leinenterprises/jev-vision-27b).*
+
+### Running the Decision Web UI & Jev-Compatible Server
+```bash
+python decision_server.py \
+  --checkpoint runs/qwen35_decision_v4/best.pt \
+  --host 0.0.0.0 --port 8001 \
+  --max-pixels 589824 --max-context-tokens 6144 \
+  --perms 2
+# Web UI: http://localhost:8001
+# Jev Decision Index Text API:   POST http://127.0.0.1:8001/v1/systemone
+# Jev Decision Index Vision API: POST http://127.0.0.1:8001/v1/decide
+```
+
+### Decision CLI Inference
+```bash
+python infer_decision.py \
+  --checkpoint runs/qwen35_decision_v4/best.pt \
+  --image path/to/image.jpg \
+  --question "Which safety gear is missing?" \
+  --choices "Helmet" "Safety vest" "Gloves" "None"
 ```

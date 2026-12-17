@@ -1,0 +1,777 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Qwen3.5-2B System-1 Multimodal Decision — Test Arayüzü</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #111827;
+    --panel2: #162033;
+    --border: #1f2d45;
+    --text: #e5e7eb;
+    --muted: #94a3b8;
+    --accent: #3b82f6;
+    --accent2: #60a5fa;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    min-height: 100vh;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 20px;
+    background: #0f172a;
+    border-bottom: 1px solid var(--border);
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { font-size: 16px; margin: 0; font-weight: 700; color: #f8fafc; }
+  .pill {
+    font-size: 11px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(59,130,246,.15);
+    color: var(--accent2);
+    border: 1px solid rgba(59,130,246,.35);
+    font-weight: 600;
+  }
+  .pill.green { background: rgba(34,197,94,.14); color: #4ade80; border-color: rgba(34,197,94,.35); }
+  .pill.amber { background: rgba(245,158,11,.15); color: #fbbf24; border-color: rgba(245,158,11,.4); }
+  .header-right { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
+  select, input[type="text"], textarea {
+    background: #0b1324;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 13px;
+    font-family: inherit;
+    outline: none;
+    width: 100%;
+  }
+  select:focus, input[type="text"]:focus, textarea:focus { border-color: var(--accent); }
+  .layout {
+    display: grid;
+    grid-template-columns: 430px 1fr;
+    gap: 16px;
+    padding: 16px 20px;
+    max-width: 1480px;
+    margin: 0 auto;
+  }
+  @media (max-width: 980px) {
+    .layout { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
+  }
+  .card-title {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin: 0 0 10px 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .dropzone {
+    border: 1.5px dashed #334155;
+    border-radius: 10px;
+    padding: 14px;
+    text-align: center;
+    cursor: pointer;
+    background: rgba(15,23,42,.55);
+    transition: border-color .15s, background .15s;
+  }
+  .dropzone:hover, .dropzone.drag { border-color: var(--accent); background: rgba(59,130,246,.08); }
+  .dropzone p { margin: 0; font-size: 12.5px; color: var(--muted); }
+  .thumbs {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .thumb {
+    position: relative;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    background: #020617;
+    aspect-ratio: 4/3;
+  }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb .rm {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(0,0,0,.75);
+    color: #fff;
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 20px;
+    padding: 0;
+  }
+  .thumb .dim {
+    position: absolute;
+    bottom: 0; left: 0; right: 0;
+    background: rgba(0,0,0,.68);
+    font-size: 10px;
+    padding: 2px 4px;
+    text-align: center;
+    color: #cbd5e1;
+  }
+  .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .btn-chip {
+    background: var(--panel2);
+    color: #cbd5e1;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .btn-chip:hover { border-color: var(--accent); color: #fff; }
+  .choice-list { display: flex; flex-direction: column; gap: 6px; }
+  .choice-row { display: flex; gap: 6px; align-items: center; }
+  .choice-badge {
+    min-width: 28px;
+    height: 32px;
+    border-radius: 6px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--accent2);
+  }
+  .btn-icon {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    border-radius: 6px;
+    width: 30px;
+    height: 32px;
+    cursor: pointer;
+    font-size: 15px;
+  }
+  .btn-icon:hover { border-color: var(--red); color: var(--red); }
+  .row-actions { display: flex; gap: 8px; margin-top: 8px; }
+  .btn-sec {
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 11px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .btn-sec:hover { border-color: var(--accent); }
+  .btn-primary {
+    width: 100%;
+    background: linear-gradient(135deg, #2563eb, #1d4ed8);
+    color: #fff;
+    border: none;
+    border-radius: 10px;
+    padding: 11px 16px;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    margin-top: 10px;
+    transition: opacity .15s;
+  }
+  .btn-primary:hover { opacity: .94; }
+  .btn-primary:disabled { opacity: .5; cursor: wait; }
+  .slider-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+  .slider-box label { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+  .slider-box input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+  /* Right panel */
+  .metrics-strip {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  @media (max-width: 720px) { .metrics-strip { grid-template-columns: repeat(2, 1fr); } }
+  .metric-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .metric-card .k { font-size: 11px; color: var(--muted); }
+  .metric-card .v { font-size: 18px; font-weight: 700; margin-top: 3px; color: #f8fafc; }
+  .hero {
+    background: linear-gradient(135deg, rgba(37,99,235,.14), rgba(17,24,39,.95));
+    border: 1px solid rgba(59,130,246,.4);
+    border-radius: 12px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .hero.escalate {
+    background: linear-gradient(135deg, rgba(245,158,11,.14), rgba(17,24,39,.95));
+    border-color: rgba(245,158,11,.45);
+  }
+  .hero-label { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .hero-choice { font-size: 22px; font-weight: 800; color: #fff; margin-top: 4px; word-break: break-word; }
+  .bar-list { display: flex; flex-direction: column; gap: 10px; }
+  .bar-item { display: flex; flex-direction: column; gap: 4px; }
+  .bar-top { display: flex; justify-content: space-between; font-size: 13px; gap: 10px; }
+  .bar-name { font-weight: 600; color: #f1f5f9; }
+  .bar-pct { font-variant-numeric: tabular-nums; color: var(--accent2); font-weight: 700; }
+  .bar-track {
+    height: 10px;
+    border-radius: 999px;
+    background: #0b1324;
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #2563eb, #60a5fa);
+    transition: width .35s ease;
+  }
+  .bar-item.winner .bar-fill { background: linear-gradient(90deg, #16a34a, #4ade80); }
+  .bar-item.winner .bar-pct { color: #4ade80; }
+  .empty-state { text-align: center; padding: 48px 20px; color: var(--muted); font-size: 14px; }
+  .history-list { display: flex; flex-direction: column; gap: 8px; max-height: 280px; overflow-y: auto; }
+  .hist-row {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 11px;
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    font-size: 12.5px;
+  }
+  .hist-row:hover { border-color: var(--accent); }
+  .hist-q { color: #e2e8f0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 65%; }
+  .err-box {
+    background: rgba(239,68,68,.12);
+    border: 1px solid rgba(239,68,68,.4);
+    color: #fca5a5;
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    margin-bottom: 12px;
+    display: none;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <h1>Qwen3.5-2B System-1 Multimodal Decision</h1>
+    <span class="pill">RoleMixer · Tek Geçiş (Prefill)</span>
+    <span class="pill green" id="statusPill">Hazır</span>
+  </div>
+  <div class="header-right">
+    <span id="ckptMeta">Yükleniyor...</span>
+  </div>
+</header>
+
+<div class="layout">
+  <!-- LEFT CONTROLS -->
+  <div>
+    <div class="card">
+      <div class="card-title">
+        <span>Model Checkpoint</span>
+        <span id="ckptSwapStatus" style="font-size:11px;color:#4ade80;"></span>
+      </div>
+      <select id="ckptSelect"></select>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Görsel Girdi (Opsiyonel · 0–4 Görsel)</span>
+        <button class="btn-chip" id="clearImgsBtn" type="button">Temizle</button>
+      </div>
+      <div class="dropzone" id="dropzone">
+        <p><b>Tıkla, Sürükle-Bırak veya Ctrl+V</b> ile görsel yapıştır<br>
+        <span style="font-size:11px;opacity:.8;">Görsel yüklemezsen sadece metin (Text-Only) karar modunda çalışır</span></p>
+        <input type="file" id="fileInput" accept="image/*" multiple style="display:none;">
+      </div>
+      <div class="thumbs" id="thumbs"></div>
+      <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span style="font-size:12px;color:var(--muted);">Çözünürlük (max_pixels):</span>
+        <select id="resSelect" style="width:auto;">
+          <option value="262144">512×512 (Hızlı)</option>
+          <option value="589824" selected>768×768 (Dengeli)</option>
+          <option value="1048576">1024×1024 (Yüksek OCR)</option>
+          <option value="1638400">1280×1280 (Jev Maks)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>Hızlı Şablonlar</span></div>
+      <div class="presets">
+        <button class="btn-chip" type="button" onclick="applyPreset('yesno')">Görsel Evet/Hayır</button>
+        <button class="btn-chip" type="button" onclick="applyPreset('vqa4')">Görsel 4 Şık</button>
+        <button class="btn-chip" type="button" onclick="applyPreset('som')">Set-of-Marks (A–D)</button>
+        <button class="btn-chip" type="button" onclick="applyPreset('tool')">Araç Seçimi (Tool)</button>
+        <button class="btn-chip" type="button" onclick="applyPreset('intent')">Intent Routing</button>
+        <button class="btn-chip" type="button" onclick="applyPreset('nli')">Doğrulama (NLI)</button>
+      </div>
+
+      <div class="card-title" style="margin-top:6px;"><span>Bağlam / Context (Opsiyonel · Metin veya JSON)</span></div>
+      <textarea id="contextInput" rows="2" placeholder="Örn: Kullanıcı mesajı, belge metni veya JSON durum bilgisi..."></textarea>
+
+      <div class="card-title" style="margin-top:10px;"><span>Soru / Karar Talimatı</span></div>
+      <textarea id="questionInput" rows="2" placeholder="Örn: Bu görselde ne görünüyor? / Hangi aksiyon alınmalı?">Is there a person in this image?</textarea>
+
+      <div class="card-title" style="margin-top:10px;">
+        <span>Şıklar (<span id="choiceCount">2</span>)</span>
+        <button class="btn-chip" type="button" id="bulkToggleBtn">Satır Satır Yapıştır</button>
+      </div>
+      <div id="bulkWrap" style="display:none;margin-bottom:8px;">
+        <textarea id="bulkInput" rows="4" placeholder="Her satıra bir şık yazıp Uygula'ya bas..."></textarea>
+        <button class="btn-sec" type="button" id="bulkApplyBtn" style="margin-top:4px;">Şıklara Uygula</button>
+      </div>
+      <div class="choice-list" id="choiceList"></div>
+      <div class="row-actions">
+        <button class="btn-sec" type="button" id="addChoiceBtn">+ Şık Ekle</button>
+        <button class="btn-sec" type="button" id="shuffleChoicesBtn">Şıkları Karıştır</button>
+      </div>
+
+      <div class="slider-grid">
+        <div class="slider-box">
+          <label><span>System-2 Entropi Eşiği</span><b id="entVal">0.65</b></label>
+          <input type="range" id="entSlider" min="0.20" max="0.95" step="0.05" value="0.65">
+        </div>
+        <div class="slider-box">
+          <label><span>System-2 Güven Eşiği</span><b id="confVal">0.55</b></label>
+          <input type="range" id="confSlider" min="0.20" max="0.95" step="0.05" value="0.55">
+        </div>
+      </div>
+
+      <button class="btn-primary" id="runBtn" type="button">Karar Ver (Ctrl + Enter)</button>
+    </div>
+  </div>
+
+  <!-- RIGHT RESULTS -->
+  <div>
+    <div class="err-box" id="errBox"></div>
+
+    <div class="metrics-strip">
+      <div class="metric-card"><div class="k">Güven (Confidence)</div><div class="v" id="mConf">—</div></div>
+      <div class="metric-card"><div class="k">Norm. Entropi</div><div class="v" id="mEnt">—</div></div>
+      <div class="metric-card"><div class="k">Gecikme (Latency)</div><div class="v" id="mLat">—</div></div>
+      <div class="metric-card"><div class="k">Input Token</div><div class="v" id="mTok">—</div></div>
+      <div class="metric-card"><div class="k">Sıcaklık (T)</div><div class="v" id="mTemp">—</div></div>
+    </div>
+
+    <div class="hero" id="heroCard" style="display:none;">
+      <div>
+        <div class="hero-label" id="heroSub">SEÇİLEN KARAR</div>
+        <div class="hero-choice" id="heroChoice">—</div>
+      </div>
+      <div style="text-align:right;">
+        <span class="pill green" id="sysBadge" style="font-size:13px;padding:6px 12px;">System-1 Kesin Karar</span>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:6px;" id="heroCkpt"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Şık Olasılık Dağılımı</span>
+        <span id="modBadge" style="font-size:11px;color:var(--accent2);"></span>
+      </div>
+      <div id="resultArea" class="empty-state">
+        Sol taraftan bir soru ve şıkları gir (istersen görsel yükle veya Ctrl+V ile yapıştır) ve <b>Karar Ver</b>'e tıkla.
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Son Test Geçmişi (Tıklayıp Tekrar Yükle)</span>
+        <button class="btn-chip" type="button" onclick="clearHistory()">Temizle</button>
+      </div>
+      <div class="history-list" id="historyList">
+        <div style="font-size:12.5px;color:var(--muted);">Henüz test çalıştırılmadı.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+let selectedImages = []; // [{file, url, name, dim}]
+let choicesState = ["Yes", "No"];
+let testHistory = [];
+
+const $ = (id) => document.getElementById(id);
+
+function renderChoices() {
+  const wrap = $("choiceList");
+  wrap.innerHTML = "";
+  choicesState.forEach((val, i) => {
+    const row = document.createElement("div");
+    row.className = "choice-row";
+    const badge = document.createElement("div");
+    badge.className = "choice-badge";
+    badge.textContent = i < 26 ? String.fromCharCode(65 + i) : (i + 1);
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.value = val;
+    inp.placeholder = `Şık ${i + 1}`;
+    inp.oninput = (e) => { choicesState[i] = e.target.value; };
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "btn-icon";
+    rm.textContent = "×";
+    rm.disabled = choicesState.length <= 2;
+    rm.onclick = () => {
+      if (choicesState.length > 2) {
+        choicesState.splice(i, 1);
+        renderChoices();
+      }
+    };
+    row.append(badge, inp, rm);
+    wrap.appendChild(row);
+  });
+  $("choiceCount").textContent = choicesState.length;
+}
+
+function renderThumbs() {
+  const wrap = $("thumbs");
+  wrap.innerHTML = "";
+  selectedImages.forEach((item, idx) => {
+    const div = document.createElement("div");
+    div.className = "thumb";
+    const img = document.createElement("img");
+    img.src = item.url;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "rm";
+    rm.textContent = "×";
+    rm.onclick = () => {
+      URL.revokeObjectURL(item.url);
+      selectedImages.splice(idx, 1);
+      renderThumbs();
+    };
+    const dim = document.createElement("div");
+    dim.className = "dim";
+    dim.textContent = item.dim || item.name;
+    div.append(img, rm, dim);
+    wrap.appendChild(div);
+  });
+}
+
+function addFiles(files) {
+  for (const f of files) {
+    if (!f.type.startsWith("image/")) continue;
+    if (selectedImages.length >= 4) break;
+    const url = URL.createObjectURL(f);
+    const rec = { file: f, url, name: f.name || "pasted.png", dim: "" };
+    const probe = new Image();
+    probe.onload = () => { rec.dim = `${probe.width}×${probe.height}`; renderThumbs(); };
+    probe.src = url;
+    selectedImages.push(rec);
+  }
+  renderThumbs();
+}
+
+const dz = $("dropzone");
+dz.onclick = () => $("fileInput").click();
+$("fileInput").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
+dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("drag"); };
+dz.ondragleave = () => dz.classList.remove("drag");
+dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove("drag"); addFiles(e.dataTransfer.files); };
+window.addEventListener("paste", (e) => {
+  const items = e.clipboardData?.items || [];
+  const imgs = [];
+  for (const it of items) {
+    if (it.type.startsWith("image/")) {
+      const f = it.getAsFile();
+      if (f) imgs.push(f);
+    }
+  }
+  if (imgs.length) addFiles(imgs);
+});
+$("clearImgsBtn").onclick = () => {
+  selectedImages.forEach(x => URL.revokeObjectURL(x.url));
+  selectedImages = [];
+  renderThumbs();
+};
+
+$("addChoiceBtn").onclick = () => { choicesState.push(""); renderChoices(); };
+$("shuffleChoicesBtn").onclick = () => {
+  for (let i = choicesState.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [choicesState[i], choicesState[j]] = [choicesState[j], choicesState[i]];
+  }
+  renderChoices();
+};
+$("bulkToggleBtn").onclick = () => {
+  const w = $("bulkWrap");
+  w.style.display = w.style.display === "none" ? "block" : "none";
+  if (w.style.display === "block") $("bulkInput").value = choicesState.join("\n");
+};
+$("bulkApplyBtn").onclick = () => {
+  const lines = $("bulkInput").value.split("\n").map(s => s.trim()).filter(Boolean);
+  if (lines.length >= 2) {
+    choicesState = lines;
+    renderChoices();
+    $("bulkWrap").style.display = "none";
+  }
+};
+$("entSlider").oninput = (e) => { $("entVal").textContent = parseFloat(e.target.value).toFixed(2); };
+$("confSlider").oninput = (e) => { $("confVal").textContent = parseFloat(e.target.value).toFixed(2); };
+
+function applyPreset(name) {
+  if (name === "yesno") {
+    $("contextInput").value = "";
+    $("questionInput").value = "Is there a car visible in this image?";
+    choicesState = ["Yes", "No"];
+  } else if (name === "vqa4") {
+    $("contextInput").value = "";
+    $("questionInput").value = "What type of scene is shown in this image?";
+    choicesState = ["Indoor office", "Outdoor street / traffic", "Gas station / parking lot", "Web / software screenshot"];
+  } else if (name === "som") {
+    $("contextInput").value = "";
+    $("questionInput").value = "To submit the form, which marked box (A, B, C, or D) should be clicked?";
+    choicesState = ["A", "B", "C", "D"];
+  } else if (name === "tool") {
+    $("contextInput").value = '{"user_request": "What is the current weather in Istanbul and should I take an umbrella?"}';
+    $("questionInput").value = "Which tool should be called to handle this user request?";
+    choicesState = [
+      "get_weather: Fetch current temperature and precipitation forecast for a city",
+      "book_flight: Search and reserve airline tickets",
+      "send_email: Send an email to a recipient",
+      "query_database: Execute a read-only SQL query",
+      "no_tool: Do not call any tool; respond directly"
+    ];
+  } else if (name === "intent") {
+    $("contextInput").value = 'User message: "My credit card was stolen last night, please freeze it right away!"';
+    $("questionInput").value = "Which intent best matches this user message?";
+    choicesState = ["report lost card", "check account balance", "transfer money", "change pin", "order checks", "out of scope / none of the above"];
+  } else if (name === "nli") {
+    $("contextInput").value = "Premise: The quarterly revenue rose 14% year-over-year to $4.2M while operating costs remained flat.\nHypothesis: The company's revenue declined compared to last year.";
+    $("questionInput").value = "Classify the relationship between the premise and hypothesis.";
+    choicesState = [
+      "Entailment: supported by the premise",
+      "Neutral: neither proven nor contradicted",
+      "Contradiction: contradicts the premise"
+    ];
+  }
+  renderChoices();
+}
+
+async function loadCheckpoints() {
+  try {
+    const r = await fetch("/api/checkpoints");
+    const d = await r.json();
+    const sel = $("ckptSelect");
+    sel.innerHTML = "";
+    (d.checkpoints || []).forEach(c => {
+      const opt = document.createElement("option");
+      opt.value = c.path;
+      let tag = c.label;
+      if (c.jev_vision !== null || c.jev_text !== null) {
+        tag += `  [Jev Vis: ${c.jev_vision ?? "—"} | Txt: ${c.jev_text ?? "—"}]`;
+      }
+      opt.textContent = tag;
+      if (d.active && d.active.replace(/\\/g, "/").endsWith(c.path)) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    $("ckptMeta").textContent = d.active ? `Aktif: ${d.active}` : "Checkpoint yüklü";
+  } catch (e) {
+    $("ckptMeta").textContent = "Sunucu bağlantısı bekleniyor";
+  }
+}
+
+$("ckptSelect").onchange = async (e) => {
+  const path = e.target.value;
+  $("ckptSwapStatus").textContent = "Değiştiriliyor...";
+  try {
+    const r = await fetch("/api/load_checkpoint", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ checkpoint: path })
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || "Yükleme hatası");
+    $("ckptSwapStatus").textContent = "Yüklendi ✓";
+    $("ckptMeta").textContent = `Aktif: ${d.active}`;
+    setTimeout(() => { $("ckptSwapStatus").textContent = ""; }, 2000);
+  } catch (err) {
+    $("ckptSwapStatus").textContent = "Hata!";
+    showError(err.message);
+  }
+};
+
+function showError(msg) {
+  const b = $("errBox");
+  if (!msg) { b.style.display = "none"; return; }
+  b.textContent = msg;
+  b.style.display = "block";
+}
+
+async function runDecision() {
+  showError("");
+  const q = $("questionInput").value.trim();
+  const cleanChoices = choicesState.map(s => s.trim()).filter(Boolean);
+  if (!q) return showError("Lütfen bir soru yazın.");
+  if (cleanChoices.length < 2) return showError("En az 2 dolu şık gerekli.");
+
+  const btn = $("runBtn");
+  btn.disabled = true;
+  btn.textContent = "Karar Hesaplanıyor...";
+  $("statusPill").textContent = "Çalışıyor...";
+
+  try {
+    const fd = new FormData();
+    fd.append("question", q);
+    fd.append("choices_json", JSON.stringify(cleanChoices));
+    fd.append("context", $("contextInput").value);
+    fd.append("max_pixels_val", $("resSelect").value);
+    fd.append("escalate_entropy", $("entSlider").value);
+    fd.append("escalate_conf", $("confSlider").value);
+    selectedImages.forEach(item => fd.append("images", item.file, item.name));
+
+    const r = await fetch("/api/ui_decide", { method: "POST", body: fd });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
+
+    renderResult(d, q);
+    testHistory.unshift({
+      q,
+      context: $("contextInput").value,
+      choices: [...cleanChoices],
+      choice: d.choice,
+      confidence: d.confidence,
+      escalate: d.escalate_to_system2,
+      ckpt: d.checkpoint,
+      n_imgs: d.num_images,
+      ms: d.latency_ms
+    });
+    if (testHistory.length > 20) testHistory.pop();
+    renderHistory();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Karar Ver (Ctrl + Enter)";
+    $("statusPill").textContent = "Hazır";
+  }
+}
+
+function renderResult(d, q) {
+  $("mConf").textContent = `${(d.confidence * 100).toFixed(1)}%`;
+  $("mEnt").textContent = d.norm_entropy.toFixed(3);
+  $("mLat").textContent = `${d.latency_ms.toFixed(0)} ms`;
+  $("mTok").textContent = d.input_tokens;
+  $("mTemp").textContent = d.temperature.toFixed(3);
+
+  const hero = $("heroCard");
+  hero.style.display = "flex";
+  hero.classList.toggle("escalate", !!d.escalate_to_system2);
+  $("heroChoice").textContent = d.choice;
+  $("heroSub").textContent = `SEÇİLEN KARAR (#${d.choice_index + 1} / ${d.choices.length} şık)`;
+  $("heroCkpt").textContent = d.checkpoint || "";
+
+  const badge = $("sysBadge");
+  if (d.escalate_to_system2) {
+    badge.className = "pill amber";
+    badge.textContent = "⚠ System-2'ye Yönlendir (Düşük Güven / Yüksek Entropi)";
+  } else {
+    badge.className = "pill green";
+    badge.textContent = "✓ System-1 Kesin Karar";
+  }
+
+  $("modBadge").textContent = d.num_images > 0
+    ? `Multimodal (${d.num_images} görsel: ${(d.image_sizes || []).join(", ")})`
+    : "Text-Only";
+
+  const area = $("resultArea");
+  area.className = "bar-list";
+  area.innerHTML = "";
+  (d.ranked || []).forEach((item, rankIdx) => {
+    const pct = (item.prob * 100);
+    const row = document.createElement("div");
+    row.className = "bar-item" + (rankIdx === 0 ? " winner" : "");
+    const letter = item.index < 26 ? String.fromCharCode(65 + item.index) : `#${item.index + 1}`;
+    row.innerHTML = `
+      <div class="bar-top">
+        <span class="bar-name">[${letter}] ${escapeHtml(item.choice)}</span>
+        <span class="bar-pct">${pct.toFixed(2)}%</span>
+      </div>
+      <div class="bar-track"><div class="bar-fill" style="width:${Math.max(1, pct).toFixed(2)}%;"></div></div>
+    `;
+    area.appendChild(row);
+  });
+}
+
+function renderHistory() {
+  const wrap = $("historyList");
+  if (!testHistory.length) {
+    wrap.innerHTML = '<div style="font-size:12.5px;color:var(--muted);">Henüz test çalıştırılmadı.</div>';
+    return;
+  }
+  wrap.innerHTML = "";
+  testHistory.forEach(h => {
+    const row = document.createElement("div");
+    row.className = "hist-row";
+    const tag = h.n_imgs > 0 ? `🖼×${h.n_imgs}` : "📝";
+    row.innerHTML = `
+      <span class="hist-q">${tag} ${escapeHtml(h.q)}</span>
+      <span style="white-space:nowrap;"><b>${escapeHtml(h.choice.slice(0,22))}</b> · ${(h.confidence*100).toFixed(0)}% · ${h.ms.toFixed(0)}ms</span>
+    `;
+    row.onclick = () => {
+      $("contextInput").value = h.context;
+      $("questionInput").value = h.q;
+      choicesState = [...h.choices];
+      renderChoices();
+    };
+    wrap.appendChild(row);
+  });
+}
+
+function clearHistory() { testHistory = []; renderHistory(); }
+function escapeHtml(s) {
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+
+$("runBtn").onclick = runDecision;
+window.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") runDecision();
+});
+
+renderChoices();
+loadCheckpoints();
+</script>
+</body>
+</html>
